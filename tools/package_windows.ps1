@@ -35,6 +35,10 @@ if ($Installer) {
   $output=(Resolve-Path $OutputDirectory).Path
   & $iscc "/DPackageDir=$payload" "/DPieroVersion=$Version" "/DOutputPath=$output" packaging/piero.iss
   if ($LASTEXITCODE) { throw 'Inno Setup compilation failed' }
+  $setup = Get-Item -LiteralPath (Join-Path $output 'piero-Setup-x64.exe')
+  if ($setup.PSIsContainer -or !$setup.Length -or $setup.VersionInfo.ProductVersion -cne $Version) {
+    throw 'Installer output is missing, invalid, or has the wrong product version'
+  }
 } else {
   Write-Output 'Installer NOT BUILT (use -Installer with Inno Setup on PATH). ZIP is an unsigned local candidate, not a release.'
 }

@@ -11,8 +11,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  # Automatic runs supersede only the same event/ref. Each manual run is unique.
-  group: validation-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'automatic' }}
+  # Keep main runs independent so a push cannot interrupt publication.
+  group: validation-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.run_id || 'automatic' }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   documentation:
@@ -29,6 +29,8 @@ jobs:
       - run: python tools/check_secrets.py --history
       - name: Test commit-range and result-summary checks
         run: python -m unittest discover -s tests -p test_ci_tools.py
+      - name: Test release gates
+        run: python -m unittest discover -s tests -p test_release_windows.py
       - name: Test Windows CI group reconciliation
         run: python -m unittest discover -s tests -p test_ci_test_groups.py
       - name: Test documentation checks
@@ -130,6 +132,87 @@ jobs:
       - name: Check changed first-party C files
         shell: powershell
         run: python tools/ci_changes.py --format
+  release_package:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [documentation, windows_required, formatting]
+    runs-on: windows-2025
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - id: plan
+        name: Check version against GitHub tags and releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/release_windows.py plan
+      - name: Require every release test to pass
+        if: steps.plan.outputs.version != ''
+        env:
+          ALL_TESTS_PASSED: ${{ needs.windows_required.outputs.all_passed }}
+        shell: powershell
+        run: |
+          if ($env:ALL_TESTS_PASSED -ne 'true') { throw 'Release qualification requires every test to pass' }
+      - id: package
+        name: Build and verify the Windows ZIP and installer
+        if: steps.plan.outputs.version != ''
+        shell: pwsh
+        env:
+          PIERO_RELEASE_VERSION: ${{ steps.plan.outputs.version }}
+          PYTHONUTF8: '1'
+        run: |
+          if (!(Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
+            $env:PATH += ';' + (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6')
+          }
+          ./tools/package_windows.ps1 -Toolchain msvc -Version $env:PIERO_RELEASE_VERSION -BuildDirectory out/release-build -OutputDirectory out/release -Installer
+          python tools/check_package.py out/release/payload --installer-helper
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $digest = python tools/release_windows.py digest out/release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "sha256=$digest" >> $env:GITHUB_OUTPUT
+          "Release qualification key: $($env:GITHUB_SHA):$digest"
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.plan.outputs.version != ''
+        with:
+          name: release-windows-${{ github.run_attempt }}
+          path: |
+            out/release/piero-windows-x64.zip
+            out/release/piero-Setup-x64.exe
+          if-no-files-found: error
+  release_publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release_package.outputs.artifact_id != ''
+    needs: release_package
+    runs-on: ubuntu-latest
+    concurrency:
+      group: piero-release-publication
+      queue: max
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.release_package.outputs.artifact_id }}
+          path: out/release
+          merge-multiple: true
+      - name: Verify qualification and publish a new release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIERO_RELEASE_APPROVAL: ${{ vars.PIERO_RELEASE_APPROVAL }}
+          EXPECTED_PACKAGE_SHA256: ${{ needs.release_package.outputs.sha256 }}
+        run: python tools/release_windows.py publish out/release "$EXPECTED_PACKAGE_SHA256"
   analysis:
     if: github.event_name == 'workflow_dispatch' && inputs.analysis
     runs-on: windows-2025

@@ -5,9 +5,33 @@
 ## Scope
 
 The workflow in `.github/workflows/validation.yml` checks pushes, pull requests
-and manual dispatches. It performs no authenticated repository write and retains
-`contents: read` only. It does not publish packages or releases.
+and manual dispatches with `contents: read`. A separate publication job can
+write a release after a qualifying push to `main`.
 CI success does not certify AppContainer, filesystem or real-terminal safety.
+
+## Publishing a Windows release
+
+Raise `PIERO_VERSION` in `cmake/product.cmake` and push to `main`. The version
+must outrank released versions and remote version tags by SemVer precedence.
+`0.0.3-dev` is the starting version if no release or version tag exists.
+Build metadata alone does not raise precedence. Prereleases are marked as such
+on GitHub. A failed CI run can be retried by pushing a fix with the same
+unpublished version.
+
+All required CI jobs and all Windows CTest reports must pass. A skipped or
+missing test blocks publication. The package job builds and verifies
+`piero-windows-x64.zip` and `piero-Setup-x64.exe` from the same payload.
+Verify install, uninstall, and PATH behavior in a disposable VM as part of the
+[manual checks](manual-verification-procedures.md) for those exact artifacts. Once
+all applicable release conditions are verified,
+set the repository Actions variable `PIERO_RELEASE_APPROVAL` to the
+`COMMIT_SHA:ASSETS_SHA256` value from the package job and rerun the publication job.
+The approval covers both assets.
+
+Publication is serialized and rechecks current `main`, tags, and releases
+before claiming a new `v<version>` tag. If GitHub fails after claiming the tag,
+review the tag and any draft in GitHub before taking further action.
+Automatic retries leave existing tags and releases untouched.
 
 Before publishing source, inspect the selected files, including hidden files.
 Exclude local agent/cloud settings, credentials, environment files, generated
