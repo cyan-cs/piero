@@ -25,12 +25,14 @@ are retained; checkout includes the later authentication-cleanup patch.
 | actions/checkout | v4.3.1 | `34e114876b0b11c390a56381ad16ebd13914f8d5` |
 | actions/setup-python | v5.6.0 | `a26af69be951a213d495a4c3e4e4022e16d87065` |
 | actions/upload-artifact | v4.6.2 | `ea165f8d65b6e75b540449e92b4886f43607fa02` |
+| actions/download-artifact | v4.3.0 | `d3f86a106a0bac45b974a628896c90dbdf5c8093` |
 | actions/cache (restore/save) | v5.0.3 | `cdf6c1fa76f9f475f3d7449005a359c84ca0f306` |
 | Mozilla-Actions/sccache-action | v0.0.11 | `fc920bf0ec8de6ee65d409111f7ec508035751ba` |
 
 Sources: [checkout release](https://github.com/actions/checkout/releases/tag/v4.3.1),
 [Python release](https://github.com/actions/setup-python/releases/tag/v5.6.0),
-[artifact release](https://github.com/actions/upload-artifact/releases/tag/v4.6.2).
+[artifact upload release](https://github.com/actions/upload-artifact/releases/tag/v4.6.2),
+[artifact download release](https://github.com/actions/download-artifact/releases/tag/v4.3.0).
 Cache sources: [cache release](https://github.com/actions/cache/releases/tag/v5.0.3),
 [sccache action release](https://github.com/Mozilla-Actions/sccache-action/releases/tag/v0.0.11).
 All checkouts set `persist-credentials: false`. Only documentation/history scanning
@@ -96,8 +98,27 @@ manual analysis run does not cancel it through the concurrency group.
 
 Both compilers retain Debug/Release builds and full CTest; Debug ASan/UBSan,
 formatting, documentation, secrets and optional MSVC analysis remain present.
-No known failure becomes a warning or ignored exit. Hosted-runner and
-AppContainer behavior remain unverified until the workflow actually runs.
+Each of the 5 configurations runs `core`, `integration`, `mutation-a`,
+`mutation-b` and `mutation-state` on separate standard `windows-2025` runners.
+The mutation lanes are balanced by historical case durations. The state-gate
+mutation has its own lane because it has taken over 11 minutes on a hosted runner.
+Each runner configures and builds with the existing compiler cache, then runs
+1 CTest process. CTest still enforces `RESOURCE_LOCK` and `RUN_SERIAL`.
+
+Set `Windows tests (required)` as a required check in branch protection.
+It reconciles all 25 jobs' registered and reported tests and rejects missing
+or duplicate tests, empty groups, mismatched configurations, and unsuccessful
+jobs. Only existing hosted prerequisite tests labelled `ci-host-optional`
+may report SKIP. Their results stay SKIP and still block release qualification.
+Use `cmake/ci_test_groups.cmake` to label new tests and keep dependency or
+fixture chains in a single group. An unclassified test fails hosted validation.
+Omit `-TestGroup` for the usual local full run. For a single group, pass
+`-TestGroup core` or another group name. Re-run all jobs to collect all
+artifacts for a new attempt.
+
+To measure the rollout, compare workflow elapsed time and the sum of
+Windows job execution times separately. Repeated builds and runner queue
+time can affect those measures differently.
 
 The validation helper's optional `-JUnit` writes local raw CTest XML. The collector
 exports test identifiers, verdicts, durations, counts and a blocked release status.
@@ -106,8 +127,9 @@ records: fixed allowlisted check identifiers, NOT RUN dependent steps, and numer
 wait/write counters with an enumerated failure reason and Win32 error code.
 It never exports raw output, failure messages, commands, properties or paths.
 Absent/invalid/empty reports fail collection and cannot masquerade as success.
-Only `out/ci/ci-results.json` or `out/san/ci-results.json` is uploaded, including
-failure summaries. Names distinguish compiler/configuration and run attempt;
+Windows test jobs upload `ci-results.json` and `test-inventory.json`, which
+contains test names and group assignments, from `out/ci` or `out/san`.
+Artifact names distinguish configuration, group, and run attempt;
 retention is 7 days, hidden files are excluded and missing uploads fail.
 Cancellation or runner loss can still prevent artifact delivery. Raw diagnostics
 stay out of artifacts; review Actions logs privately before sharing them.

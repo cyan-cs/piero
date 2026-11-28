@@ -24,12 +24,14 @@
 | actions/checkout | v4.3.1 | `34e114876b0b11c390a56381ad16ebd13914f8d5` |
 | actions/setup-python | v5.6.0 | `a26af69be951a213d495a4c3e4e4022e16d87065` |
 | actions/upload-artifact | v4.6.2 | `ea165f8d65b6e75b540449e92b4886f43607fa02` |
+| actions/download-artifact | v4.3.0 | `d3f86a106a0bac45b974a628896c90dbdf5c8093` |
 | actions/cache (restore/save) | v5.0.3 | `cdf6c1fa76f9f475f3d7449005a359c84ca0f306` |
 | Mozilla-Actions/sccache-action | v0.0.11 | `fc920bf0ec8de6ee65d409111f7ec508035751ba` |
 
 根拠：[checkoutのリリース](https://github.com/actions/checkout/releases/tag/v4.3.1)、
 [Pythonのリリース](https://github.com/actions/setup-python/releases/tag/v5.6.0)、
-[artifactのリリース](https://github.com/actions/upload-artifact/releases/tag/v4.6.2)。
+[artifactアップロードのリリース](https://github.com/actions/upload-artifact/releases/tag/v4.6.2)、
+[artifactダウンロードのリリース](https://github.com/actions/download-artifact/releases/tag/v4.3.0)。
 キャッシュの根拠：[cacheのリリース](https://github.com/actions/cache/releases/tag/v5.0.3)、
 [sccache actionのリリース](https://github.com/Mozilla-Actions/sccache-action/releases/tag/v0.0.11)。
 すべてのcheckoutで`persist-credentials: false`を指定します。資料・履歴の検査と整形のジョブだけが
@@ -90,16 +92,32 @@ pushの検証は、既定のブランチだけでなく開発ブランチでも�
 別の手動解析から、concurrencyグループを通じてキャンセルされないようにします。
 
 両方のコンパイラのDebug/Releaseのビルドと全CTest、DebugのASan/UBSan、整形、資料、シークレット、
-任意のMSVC解析を続けます。既知の失敗を、警告や終了コードの無視に変えることはしません。
-ホストされたランナーやAppContainerの動作は、実際にワークフローを実行するまで確かめられていません。
+任意のMSVC解析を続けます。5構成それぞれで`core`、`integration`、`mutation-a`、
+`mutation-b`、`mutation-state`を標準の`windows-2025`ランナーに分けます。
+Mutationの組み分けには過去の実行時間を使い、ホスト上で11分を超えたState Gate Mutationは
+単独で実行します。各ランナーは既存のコンパイラキャッシュを使ってビルドし、CTestを1プロセスだけ
+起動します。`RESOURCE_LOCK`と`RUN_SERIAL`は引き続きCTestが適用します。
+
+ブランチ保護の必須チェックに`Windows tests (required)`を指定します。
+25ジョブの登録一覧と結果を照合し、漏れ・重複・空グループ・構成の不一致・ジョブの未成功を検出します。
+既存のホスト前提条件付きテストのうち、`ci-host-optional`付きのものだけSKIPを許容します。
+結果はSKIPとして残し、リリースの検証は通過しません。テストを追加する際は
+`cmake/ci_test_groups.cmake`で分類し、依存するテストやFixtureは同じグループに入れます。
+未分類テストはホスト上での検証を失敗させます。ローカルで全件を実行する場合は
+`-TestGroup`を省略します。個別に実行する場合は`-TestGroup core`などを指定します。
+再実行時は同じ試行のArtifactをそろえるため、全ジョブを再実行します。
+
+導入前後の比較では、ワークフロー全体の経過時間とWindowsジョブの実行時間の合計を別々に測ります。
+ビルドの重複とランナーの待ち時間は、それぞれの指標に異なる影響を与えます。
 
 検証ヘルパーの任意の引数`-JUnit`は、生のCTestのXMLをローカルに保存します。収集処理が書き出すのは、
 テストの識別子、判定、所要時間、件数、リリース保留の状態です。失敗したConPTYテストでは、
 固定の許可済みチェックID、後続検査のNOT RUN、列挙された失敗理由、待機時間・入出力バイト数・
 Win32エラー等の数値に限り、最大32件の診断情報も保持します。生の出力、失敗メッセージ、
 コマンド、プロパティ、パスは書き出しません。報告がない、不正、または空であれば収集は失敗とします。
-アップロードするのは`out/ci/ci-results.json`または`out/san/ci-results.json`だけで、失敗したときの要約も
-含みます。名前でコンパイラ、構成、実行の試行を分け、保存期間は7日、隠しファイルは除き、
+Windowsのテストジョブは、失敗時の要約を含む`ci-results.json`と、テスト名と分類を記した
+`test-inventory.json`を`out/ci`または`out/san`からアップロードします。名前で構成、グループ、実行の試行を分け、
+保存期間は7日、隠しファイルは除き、
 対象がなければ失敗にします。キャンセルされたときやランナーが失われたときは、送信できないことがあります。
 生の診断情報はArtifactに含めません。Actionsのログも、共有する前に非公開のまま確認してください。
 

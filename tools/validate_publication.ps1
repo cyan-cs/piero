@@ -10,9 +10,11 @@ param(
   [string]$JUnit,
   [string]$BuildDirectory = 'out/pub-clang',
   [ValidateRange(1,64)][int]$BuildJobs = 6, # lower both on a machine short of memory
-  [ValidateRange(1,64)][int]$TestJobs = 2
+  [ValidateRange(1,64)][int]$TestJobs = 2,
+  [ValidateSet('core','integration','mutation-a','mutation-b','mutation-state')][string]$TestGroup
 )
 $ErrorActionPreference = 'Stop'
+if ($TestGroup -and ($SafeOnly -or $BuildOnly)) { throw 'TestGroup requires a full run of the selected group' }
 . (Join-Path $PSScriptRoot 'wf_toolchain.ps1')
 Initialize-WfToolchain
 . (Join-Path $PSScriptRoot 'wf_vs.ps1')
@@ -57,12 +59,17 @@ $args0 = @('-S','.', '-B',$BuildDirectory, '-G','Ninja',
   "-DWF_ANALYZE=$($Analyze.IsPresent.ToString().ToUpper())")
 & cmake @args0
 if ($LASTEXITCODE) { throw 'Configure failed' }
+if ($TestGroup) {
+  & python (Join-Path $PSScriptRoot 'ci_test_groups.py') inventory $BuildDirectory $TestGroup
+  if ($LASTEXITCODE) { throw 'CTest inventory validation failed' }
+}
 & cmake --build $BuildDirectory -j $BuildJobs
 if ($LASTEXITCODE) { throw 'Build failed' }
 if (!$BuildOnly) {
   $testArgs = @('--test-dir', $BuildDirectory, '--output-on-failure', '-j', $TestJobs)
   if ($JUnit) { $testArgs += @('--output-junit', [IO.Path]::GetFullPath($JUnit)) }
   if ($SafeOnly) { $testArgs += @('-L', 'non-destructive') }
+  if ($TestGroup) { $testArgs += @('-L', "^ci-group-$TestGroup$") }
   & ctest @testArgs
   if ($LASTEXITCODE) { throw 'CTest failed; preserve evidence and report FAIL' }
 }

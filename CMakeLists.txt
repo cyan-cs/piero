@@ -146,6 +146,7 @@ if(BUILD_TESTING)
   include(cmake/tests.cmake)
   include(cmake/gate_mutant.cmake)
   include(cmake/test_resources.cmake)
+  include(cmake/ci_test_groups.cmake)
   if(WF_SANITIZE)
     # Configure-time set(ENV) does not survive into a later ctest process.
     # Apply the exact selected compiler runtime directory to test children.
