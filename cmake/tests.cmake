@@ -397,6 +397,9 @@ if(WF_PWSH)
     elseif(mutant_test_name STREQUAL "test_searchworker_win")
       # The stress cases have bounded waits of 30, 60 and 120 seconds.
       set(mutant_hang_limit 240000)
+    elseif(mutant_test_name STREQUAL "test_archive")
+      # Cache mutations can reach the concurrent archive-reader stress case.
+      set(mutant_hang_limit 60000)
     endif()
     set(control_hang_limit ${mutant_hang_limit})
     if(mutant_test_name STREQUAL "test_batchexec" OR
