@@ -148,10 +148,11 @@ int main(int argc, char **argv)
 		CHECK(WF_RUN_CRASHED == r.state &&
 		        r.exit_code == (LONG)0xC0000005u);
 		r = run(L"hang", 150, false);
-		CHECK(WF_RUN_TIMED_OUT == r.state);
+		CHECK(WF_RUN_TIMED_OUT == r.state && ERROR_TIMEOUT == r.error &&
+		        r.exit_observed && ERROR_CANCELLED == r.exit_code);
 		r = run(L"ok", 5000, true);
 		CHECK(WF_RUN_START_FAILED == r.state &&
-		        ERROR_FILE_NOT_FOUND == r.error);
+		        ERROR_FILE_NOT_FOUND == r.error && !r.exit_observed);
 		fail_wait = true;
 		r = run(L"hang", 5000, false);
 		CHECK(WF_RUN_WAIT_FAILED == r.state &&

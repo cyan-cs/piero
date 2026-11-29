@@ -259,6 +259,26 @@ class ResultTests(unittest.TestCase):
                            '</system-out></testcase></testsuite>')
         self.assertEqual(len(long['tests'][0]['diagnostics']), 32)
 
+    def test_copy_timeout_exports_only_allowlisted_case_and_child_boundaries(self):
+        monitor = ('COPYMONITOR role=control elapsed_ms=15070 timeout_ms=15000 '
+                   'state=3 win32=1460 exit_known=1 exit=1223')
+        boundary = ('COPYENGINE case=a_tree_is_copied_with_every_file_compared '
+                    'phase=engine_begin elapsed_ms=3 win32=0')
+        child = 'COPYCHILD phase=boundary_failed elapsed_ms=15000 win32=1460 exit=259'
+        private = ('COPYENGINE case=private_sentinel phase=begin elapsed_ms=0 win32=0')
+        xml = ('<testsuite><testcase name="release_mutations_test_copyengine_win">'
+               '<failure/><system-out>{}</system-out></testcase></testsuite>')
+        result = self.report(xml.format('\n'.join([monitor, boundary, child, private])))
+        diagnostics = result['tests'][0]['diagnostics']
+        self.assertEqual(len(diagnostics), 3)
+        self.assertEqual(diagnostics[0]['exit_code'], 1223)
+        self.assertEqual(diagnostics[0]['timeout_ms'], 15000)
+        self.assertEqual(diagnostics[1]['phase'], 'engine_begin')
+        self.assertEqual(diagnostics[2]['child_phase'], 'boundary_failed')
+        self.assertNotIn('private_sentinel', json.dumps(result))
+        bounded = self.report(xml.format('\n'.join([monitor] + [boundary] * 60)))
+        self.assertEqual(len(bounded['tests'][0]['diagnostics']), 49)
+
     def test_missing_report_records_not_run_and_fails(self):
         output=self.folder/'summary.json'
         with patch.object(sys, 'argv', ['ci_test_results', str(self.folder/'missing.xml'), str(output)]):

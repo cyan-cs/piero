@@ -39,8 +39,10 @@ int main(void)
 		return 2;
 	}
 	int n = snprintf(json, sizeof json,
-	        "{\"state\":%u,\"error\":%lu,\"exit_code\":%ld}\n",
-	        (unsigned)result.state, result.error, result.exit_code);
+	        "{\"state\":%u,\"error\":%lu,\"exit_code\":%ld,"
+	        "\"exit_observed\":%s}\n",
+	        (unsigned)result.state, result.error, result.exit_code,
+	        result.exit_observed ? "true" : "false");
 	BOOL saved = n > 0 && (size_t)n < sizeof json &&
 	        WriteFile(file, json, (DWORD)n, &written, NULL) &&
 	        written == (DWORD)n;

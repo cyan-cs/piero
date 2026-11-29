@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include <shellapi.h>
+#include <winioctl.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -28,6 +29,87 @@ static P0Lab lab;
 static wchar_t root[1024], src_dir[1024], dst_dir[1024], journal_path[1100];
 static WfProbeOps ops;
 static wchar_t g_exe_w[1024];
+static const char *case_name = "setup";
+static ULONGLONG case_start;
+
+static void trace(const char *phase, DWORD win32)
+{
+	printf("COPYENGINE case=%s phase=%s elapsed_ms=%llu win32=%lu\n",
+	        case_name, phase, GetTickCount64() - case_start, win32);
+	fflush(stdout);
+}
+
+#define RUN_CASE(test)                                                         \
+	do {                                                                   \
+		case_name = #test;                                             \
+		case_start = GetTickCount64();                                 \
+		trace("begin", 0);                                             \
+		test();                                                        \
+		trace("end", 0);                                               \
+	} while (0)
+
+/* All paths are children of the fixture. A native junction needs no shell. */
+static bool junction_to(const wchar_t *link, const wchar_t *target)
+{
+	struct
+	{
+		DWORD tag;
+		USHORT length, reserved, sub_offset, sub_length;
+		USHORT print_offset, print_length;
+		wchar_t names[2220];
+	} buffer = {0};
+	size_t n = wcslen(target);
+	DWORD error = 0, returned;
+	HANDLE handle;
+
+	trace("junction_begin", 0);
+	if (n > 1100) {
+		trace("junction_end", ERROR_FILENAME_EXCED_RANGE);
+		exit(2);
+	}
+	if (!CreateDirectoryW(link, NULL)) {
+		error = GetLastError();
+	} else {
+		handle =
+		        CreateFileW(link, GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+		                FILE_FLAG_BACKUP_SEMANTICS |
+		                        FILE_FLAG_OPEN_REPARSE_POINT,
+		                NULL);
+		if (handle == INVALID_HANDLE_VALUE) {
+			error = GetLastError();
+		} else {
+			buffer.tag = IO_REPARSE_TAG_MOUNT_POINT;
+			buffer.sub_length = (USHORT)((n + 4) * sizeof(wchar_t));
+			buffer.print_offset =
+			        (USHORT)(buffer.sub_length + sizeof(wchar_t));
+			buffer.print_length = (USHORT)(n * sizeof(wchar_t));
+			buffer.length = (USHORT)(8u + buffer.print_offset +
+			        buffer.print_length + sizeof(wchar_t));
+			memcpy(buffer.names, L"\\??\\", 4 * sizeof(wchar_t));
+			memcpy(buffer.names + 4, target, n * sizeof(wchar_t));
+			memcpy(buffer.names + n + 5, target,
+			        n * sizeof(wchar_t));
+			if (!DeviceIoControl(handle, FSCTL_SET_REPARSE_POINT,
+			            &buffer, (DWORD)(8u + buffer.length), NULL,
+			            0, &returned, NULL)) {
+				error = GetLastError();
+			}
+			CloseHandle(handle);
+		}
+		if (error && !RemoveDirectoryW(link)) {
+			trace("junction_end", GetLastError());
+			exit(2);
+		}
+	}
+	trace("junction_end", error);
+	if (error != ERROR_SUCCESS && error != ERROR_ACCESS_DENIED &&
+	        error != ERROR_PRIVILEGE_NOT_HELD &&
+	        error != ERROR_INVALID_FUNCTION &&
+	        error != ERROR_NOT_SUPPORTED) {
+		exit(2);
+	}
+	return error == ERROR_SUCCESS;
+}
 
 static bool put(const wchar_t *path, const void *data, size_t n)
 {
@@ -159,7 +241,9 @@ static WfCopyResult run(
 
 	size_t i;
 
+	trace("engine_begin", 0);
 	CHECK(WF_OK == wf_copyengine_run(s, ctl, j, &r));
+	trace("engine_end", 0);
 	for (i = 0; i < r.failure_total && i < WF_CJ_FAILURES; i++) {
 		printf("  failure: %ls: %s (%lu)\n", r.failures[i].name,
 		        wf_copyfail_text(r.failures[i].kind),
@@ -1199,13 +1283,10 @@ static void verification_choices_follow_the_plan(void)
 
 static void links_are_not_followed_and_say_so(void)
 {
-	wchar_t target[1100], junction[1100], cmd[2400], inside[1100];
+	wchar_t target[1100], junction[1100], inside[1100];
 	const wchar_t *names[] = {L"tree"};
 	WfCopySpec spec;
 	WfCopyResult r;
-	STARTUPINFOW si;
-	PROCESS_INFORMATION pi;
-	DWORD code = 1;
 
 	fresh_dirs();
 	path_in(src_dir, L"tree", inside);
@@ -1215,18 +1296,7 @@ static void links_are_not_followed_and_say_so(void)
 	swprintf(inside, 1100, L"%ls\\secret.txt", target);
 	CHECK(put(inside, "not to be copied", 16));
 	swprintf(junction, 1100, L"%ls\\tree\\jump", src_dir);
-	swprintf(cmd, 2400, L"cmd.exe /c mklink /J \"%ls\" \"%ls\" >nul",
-	        junction, target);
-	memset(&si, 0, sizeof si);
-	si.cb = sizeof si;
-	if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL,
-	            NULL, &si, &pi)) {
-		WaitForSingleObject(pi.hProcess, 10000);
-		GetExitCodeProcess(pi.hProcess, &code);
-		CloseHandle(pi.hProcess);
-		CloseHandle(pi.hThread);
-	}
-	if (0 != code || !exists(junction)) {
+	if (!junction_to(junction, target)) {
 		printf("  NOT TESTED: a junction could not be made here\n");
 		return;
 	}
@@ -1679,27 +1749,6 @@ static void a_merge_names_each_parent_and_stages_new_folders(void)
  * copied: a junction at the destination is never entered (it is a taken name
  * of another kind, and nothing is written through it), and the very same
  * folder, found by its FileId, is refused. */
-static bool junction_to(const wchar_t *link, const wchar_t *target)
-{
-	wchar_t cmd[2400];
-	STARTUPINFOW si;
-	PROCESS_INFORMATION pi;
-	DWORD code = 1;
-
-	swprintf(cmd, 2400, L"cmd.exe /c mklink /J \"%ls\" \"%ls\" >nul", link,
-	        target);
-	memset(&si, 0, sizeof si);
-	si.cb = sizeof si;
-	if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL,
-	            NULL, &si, &pi)) {
-		WaitForSingleObject(pi.hProcess, 10000);
-		GetExitCodeProcess(pi.hProcess, &code);
-		CloseHandle(pi.hProcess);
-		CloseHandle(pi.hThread);
-	}
-	return 0 == code && exists(link);
-}
-
 static void a_junction_or_the_same_folder_is_not_entered_by_a_merge(void)
 {
 	const wchar_t *names[] = {L"assets"};
@@ -1986,25 +2035,14 @@ static void the_destination_must_be_the_folder_that_was_checked(void)
 	wf_copyresult_free(&r);
 	/* the same for a destination that became a link to somewhere else */
 	RemoveDirectoryW(dst_dir);
-	{
-		wchar_t cmd[2400];
-		int code;
+	if (junction_to(dst_dir, moved)) {
+		WfCopyResult r2 = run(&spec, NULL, NULL);
 
-		swprintf(cmd, 2400,
-		        L"cmd /c mklink /J \"%ls\" \"%ls\" >nul 2>nul", dst_dir,
-		        moved);
-		code = _wsystem(cmd);
-		if (0 == code && exists(dst_dir)) {
-			WfCopyResult r2 = run(&spec, NULL, NULL);
-
-			path_in(moved, L"a.txt", inside);
-			CHECK(WF_CS_FAILED == r2.state && !exists(inside));
-			wf_copyresult_free(&r2);
-			RemoveDirectoryW(dst_dir); /* the link itself */
-		} else {
-			printf("  NOT TESTED: a junction could not be made "
-			       "here\n");
-		}
+		CHECK(WF_CS_FAILED == r2.state && !exists(inside));
+		wf_copyresult_free(&r2);
+		RemoveDirectoryW(dst_dir); /* the link itself */
+	} else {
+		puts("  NOT TESTED: a junction could not be made here");
 	}
 	CHECK(MoveFileW(moved, dst_dir));
 	wf_copyspec_free(&spec);
@@ -2158,15 +2196,26 @@ int main(int argc, char **argv)
 	bool mid_copy = argc == 2 && !strcmp(argv[1], "--mid-copy-crash");
 	bool overwrite = argc == 2 && !strcmp(argv[1], "--overwrite-crash");
 
+	case_start = GetTickCount64();
+	trace("begin", 0);
 	wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+	if (!wargv) {
+		trace("argv_failed", GetLastError());
+		return 2;
+	}
 	wcscpy_s(g_exe_w, 1024, wargv[0]);
 	if (6 == argc && !strcmp(argv[1], "--child-over")) {
-		return child_overwrite_main(
+		int result = child_overwrite_main(
 		        wargv[2], wargv[3], wargv[4], wargv[5]);
+		LocalFree(wargv);
+		return result;
 	}
 	if (6 == argc && !strcmp(argv[1], "--child")) {
-		return child_main(wargv[2], wargv[3], wargv[4], wargv[5]);
+		int result = child_main(wargv[2], wargv[3], wargv[4], wargv[5]);
+		LocalFree(wargv);
+		return result;
 	}
+	LocalFree(wargv);
 	ops = wf_probe_win();
 	CHECK(p0_lab_open(&lab, "copyengine", 0));
 	if (!lab.area) {
@@ -2178,9 +2227,11 @@ int main(int argc, char **argv)
 	}
 	if (mid_copy || overwrite) {
 		if (mid_copy) {
-			a_killed_copy_leaves_only_what_the_journal_can_remove();
+			RUN_CASE(
+			        a_killed_copy_leaves_only_what_the_journal_can_remove);
 		} else {
-			a_copy_killed_between_the_two_renames_keeps_the_old_file();
+			RUN_CASE(
+			        a_copy_killed_between_the_two_renames_keeps_the_old_file);
 		}
 		if (!wf_test_failures) {
 			clean_up();
@@ -2199,8 +2250,12 @@ int main(int argc, char **argv)
 		WfNodeInfo node;
 		WfRecycleReport capability;
 		CHECK(WF_OK == ops.node(NULL, root, &node));
+		case_name = "recycle_preflight";
+		case_start = GetTickCount64();
+		trace("begin", 0);
 		WfStatus check =
 		        wf_recycle_preflight(root, &node.id, &capability);
+		trace("end", capability.error);
 		if (WF_E_ACCESS == check &&
 		        (WF_RP_BIN_QUERY == capability.phase ||
 		                WF_RP_BIN_POLICY == capability.phase)) {
@@ -2216,45 +2271,50 @@ int main(int argc, char **argv)
 		}
 	}
 
-	a_file_is_copied_exactly_with_what_a_copy_can_keep();
-	a_tree_is_copied_with_every_file_compared();
-	weak_identities_take_part_in_a_plain_copy_only();
-	nothing_at_the_destination_is_lost_or_merged();
-	a_folder_that_is_there_is_merged_and_files_follow_the_policy();
-	a_merge_names_each_parent_and_stages_new_folders();
-	a_junction_or_the_same_folder_is_not_entered_by_a_merge();
-	keep_both_gives_the_new_ones_the_next_free_name();
-	every_item_a_job_made_is_registered_once();
-	a_source_that_is_not_what_was_chosen_is_not_copied();
-	a_source_rewritten_to_the_same_size_is_not_copied();
-	a_folder_with_a_very_long_path_is_copied();
-	a_failure_below_a_sub_folder_keeps_its_full_path();
-	cancelling_leaves_nothing_behind();
-	a_temporary_without_an_identity_is_kept_and_recorded();
-	an_unfinished_folder_is_not_left_behind();
-	an_empty_folder_is_removed_only_on_its_own_identity();
-	verification_choices_follow_the_plan();
-	links_are_not_followed_and_say_so();
+	RUN_CASE(a_file_is_copied_exactly_with_what_a_copy_can_keep);
+	RUN_CASE(a_tree_is_copied_with_every_file_compared);
+	RUN_CASE(weak_identities_take_part_in_a_plain_copy_only);
+	RUN_CASE(nothing_at_the_destination_is_lost_or_merged);
+	RUN_CASE(a_folder_that_is_there_is_merged_and_files_follow_the_policy);
+	RUN_CASE(a_merge_names_each_parent_and_stages_new_folders);
+	RUN_CASE(a_junction_or_the_same_folder_is_not_entered_by_a_merge);
+	RUN_CASE(keep_both_gives_the_new_ones_the_next_free_name);
+	RUN_CASE(every_item_a_job_made_is_registered_once);
+	RUN_CASE(a_source_that_is_not_what_was_chosen_is_not_copied);
+	RUN_CASE(a_source_rewritten_to_the_same_size_is_not_copied);
+	RUN_CASE(a_folder_with_a_very_long_path_is_copied);
+	RUN_CASE(a_failure_below_a_sub_folder_keeps_its_full_path);
+	RUN_CASE(cancelling_leaves_nothing_behind);
+	RUN_CASE(a_temporary_without_an_identity_is_kept_and_recorded);
+	RUN_CASE(an_unfinished_folder_is_not_left_behind);
+	RUN_CASE(an_empty_folder_is_removed_only_on_its_own_identity);
+	RUN_CASE(verification_choices_follow_the_plan);
+	RUN_CASE(links_are_not_followed_and_say_so);
 	if (recycle_available) {
-		a_move_removes_the_source_only_after_a_verified_copy();
-		recycling_checks_what_it_is_asked_to_remove();
-		recycling_a_folder_and_the_bin_limits();
+		RUN_CASE(a_move_removes_the_source_only_after_a_verified_copy);
+		RUN_CASE(recycling_checks_what_it_is_asked_to_remove);
+		RUN_CASE(recycling_a_folder_and_the_bin_limits);
 	}
-	the_destination_must_be_the_folder_that_was_checked();
-	a_source_folder_cannot_be_swapped_while_it_is_read();
+	RUN_CASE(the_destination_must_be_the_folder_that_was_checked);
+	RUN_CASE(a_source_folder_cannot_be_swapped_while_it_is_read);
 	if (recycle_available) {
-		the_object_the_shell_takes_must_be_the_one_that_was_checked();
+		RUN_CASE(
+		        the_object_the_shell_takes_must_be_the_one_that_was_checked);
 	}
-	the_journal_resolves_what_a_dead_writer_left();
+	RUN_CASE(the_journal_resolves_what_a_dead_writer_left);
 	/* The standalone mutation driver still exercises the complete suite. */
 	if (argc == 1) {
-		a_killed_copy_leaves_only_what_the_journal_can_remove();
+		RUN_CASE(a_killed_copy_leaves_only_what_the_journal_can_remove);
 	}
-	a_moved_folder_that_changed_meanwhile_is_kept();
-	a_dead_writers_old_version_is_put_back_never_deleted();
+	RUN_CASE(a_moved_folder_that_changed_meanwhile_is_kept);
+	RUN_CASE(a_dead_writers_old_version_is_put_back_never_deleted);
 	if (argc == 1) {
-		a_copy_killed_between_the_two_renames_keeps_the_old_file();
+		RUN_CASE(
+		        a_copy_killed_between_the_two_renames_keeps_the_old_file);
 	}
+	case_name = "cleanup";
+	case_start = GetTickCount64();
+	trace("begin", 0);
 	clean_up();
 	{
 		static const wchar_t *const extra[] = {L"journal-a.txt",
@@ -2269,6 +2329,7 @@ int main(int argc, char **argv)
 		}
 	}
 	CHECK(0 == p0_lab_close(&lab, 0 != wf_test_failures));
+	trace("end", 0);
 	if (!wf_test_failures && !recycle_available) {
 		puts("BLOCKED: non-Recycle integration cases passed; real "
 		     "Move/Recycle cases NOT RUN");

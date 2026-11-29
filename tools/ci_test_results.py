@@ -62,6 +62,81 @@ def conpty_diagnostics(case):
     return records
 
 
+COPY_CASES = frozenset({
+    'a_copy_killed_between_the_two_renames_keeps_the_old_file',
+    'a_dead_writers_old_version_is_put_back_never_deleted',
+    'a_failure_below_a_sub_folder_keeps_its_full_path',
+    'a_file_is_copied_exactly_with_what_a_copy_can_keep',
+    'a_folder_that_is_there_is_merged_and_files_follow_the_policy',
+    'a_folder_with_a_very_long_path_is_copied',
+    'a_junction_or_the_same_folder_is_not_entered_by_a_merge',
+    'a_killed_copy_leaves_only_what_the_journal_can_remove',
+    'a_merge_names_each_parent_and_stages_new_folders',
+    'a_move_removes_the_source_only_after_a_verified_copy',
+    'a_moved_folder_that_changed_meanwhile_is_kept',
+    'a_source_folder_cannot_be_swapped_while_it_is_read',
+    'a_source_rewritten_to_the_same_size_is_not_copied',
+    'a_source_that_is_not_what_was_chosen_is_not_copied',
+    'a_temporary_without_an_identity_is_kept_and_recorded',
+    'a_tree_is_copied_with_every_file_compared',
+    'an_empty_folder_is_removed_only_on_its_own_identity',
+    'an_unfinished_folder_is_not_left_behind',
+    'cancelling_leaves_nothing_behind',
+    'cleanup',
+    'every_item_a_job_made_is_registered_once',
+    'keep_both_gives_the_new_ones_the_next_free_name',
+    'links_are_not_followed_and_say_so',
+    'nothing_at_the_destination_is_lost_or_merged',
+    'recycle_preflight',
+    'recycling_a_folder_and_the_bin_limits',
+    'recycling_checks_what_it_is_asked_to_remove',
+    'setup',
+    'the_destination_must_be_the_folder_that_was_checked',
+    'the_journal_resolves_what_a_dead_writer_left',
+    'the_object_the_shell_takes_must_be_the_one_that_was_checked',
+    'verification_choices_follow_the_plan',
+    'weak_identities_take_part_in_a_plain_copy_only',
+})
+
+COPY_PHASES = frozenset({
+    'begin', 'end', 'argv_failed', 'junction_begin', 'junction_end',
+    'engine_begin', 'engine_end',
+})
+COPY_CHILD_PHASES = frozenset({
+    'start', 'event_failed', 'start_failed', 'started', 'boundary',
+    'boundary_failed', 'terminate', 'exit', 'exit_failed',
+})
+
+
+def copy_mutation_diagnostics(case):
+    records = []
+    for line in (case.findtext('system-out') or '').splitlines():
+        monitor = re.fullmatch(
+            r'COPYMONITOR role=(control|mutant) elapsed_ms=([0-9]{1,12}) '
+            r'timeout_ms=([0-9]{1,12}) state=([0-6]) win32=([0-9]{1,10}) '
+            r'exit_known=([01]) exit=(-?[0-9]{1,10})', line)
+        boundary = re.fullmatch(
+            r'COPYENGINE case=([a-z_]{1,96}) phase=([a-z_]{1,32}) '
+            r'elapsed_ms=([0-9]{1,12}) win32=([0-9]{1,10})', line)
+        child = re.fullmatch(
+            r'COPYCHILD phase=([a-z_]{1,32}) elapsed_ms=([0-9]{1,12}) '
+            r'win32=([0-9]{1,10}) exit=([0-9]{1,10})', line)
+        if monitor:
+            records.append(dict(role=monitor[1], elapsed_ms=int(monitor[2]),
+                                timeout_ms=int(monitor[3]), state=int(monitor[4]),
+                                win32=int(monitor[5]),
+                                exit_code=int(monitor[7]) if monitor[6] == '1' else None))
+        elif boundary and boundary[1] in COPY_CASES and boundary[2] in COPY_PHASES:
+            records.append(dict(case=boundary[1], phase=boundary[2],
+                                elapsed_ms=int(boundary[3]), win32=int(boundary[4])))
+        elif child and child[1] in COPY_CHILD_PHASES:
+            records.append(dict(child_phase=child[1], elapsed_ms=int(child[2]),
+                                win32=int(child[3]), exit_code=int(child[4])))
+        if len(records) == 49:
+            break
+    return records
+
+
 def summary(path):
     limit = 16 * 1024 * 1024
     with path.open('rb') as stream:
@@ -97,7 +172,9 @@ def summary(path):
             raise ValueError('Unknown test status')
         item = dict(name=name, status=status, seconds=seconds)
         if status == 'FAIL':
-            diagnostics = conpty_diagnostics(case)
+            diagnostics = (copy_mutation_diagnostics(case)
+                           if name == 'release_mutations_test_copyengine_win'
+                           else conpty_diagnostics(case))
             if diagnostics:
                 item['diagnostics'] = diagnostics
         tests.append(item)

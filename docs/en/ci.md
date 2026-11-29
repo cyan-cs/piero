@@ -153,6 +153,11 @@ time can affect those measures differently.
 
 The validation helper's optional `-JUnit` writes local raw CTest XML. The collector
 exports test identifiers, verdicts, durations, counts and a blocked release status.
+Copy-engine mutation failures export the supervisor role, deadline and exit
+receipt with up to 48 allowlisted case and child boundaries. The full copy
+control includes 2 crash cases and has a 180-second deadline. Each mutant
+has 60 seconds before sanitizer scaling. A timed-out or unverified exit fails
+the group.
 For failed ConPTY tests it also preserves up to 32 strictly parsed diagnostic
 records: fixed allowlisted check identifiers, NOT RUN dependent steps, and numeric
 wait/write counters with an enumerated failure reason and Win32 error code.

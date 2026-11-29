@@ -785,6 +785,16 @@ bool wf_state_report_any'},
 )
 $results=@()
 $controls=@{}
+function Write-CopyMutationDiagnostics($Role,$Receipt,$Elapsed,$Limit,$Directory) {
+ $known=[int][bool]$Receipt.exit_observed
+ Write-Host "COPYMONITOR role=$Role elapsed_ms=$Elapsed timeout_ms=$Limit state=$($Receipt.state) win32=$($Receipt.error) exit_known=$known exit=$($Receipt.exit_code)"
+ $log=Join-Path $Directory 'test.log'
+ if(!(Test-Path -LiteralPath $log -PathType Leaf)){return}
+ Get-Content -LiteralPath $log -Tail 128 |
+  Where-Object {$_ -cmatch '^COPYENGINE case=[a-z_]{1,96} phase=[a-z_]{1,32} elapsed_ms=[0-9]{1,12} win32=[0-9]{1,10}$' -or
+                $_ -cmatch '^COPYCHILD phase=[a-z_]{1,32} elapsed_ms=[0-9]{1,12} win32=[0-9]{1,10} exit=[0-9]{1,10}$'} |
+  Select-Object -Last 48 | Write-Host
+}
 foreach($m in $mutants){
  if($Only -and $m.name -notmatch $Only){continue}
  if($Test -and $m.test -ne $Test){continue}
@@ -801,6 +811,10 @@ foreach($m in $mutants){
   if($LASTEXITCODE -ne 0){throw "Control supervisor failed: $controlName"}
   $control=Get-Content -LiteralPath $controlReceipt -Raw | ConvertFrom-Json
   $controlVerdict=Get-WfControlVerdict $control
+  if(!$control.exit_observed){$controlVerdict='FAIL'}
+  if($controlVerdict -ne 'PASS' -and $controlName -eq 'test_copyengine_win'){
+   Write-CopyMutationDiagnostics control $control ([int]$controlClock.Elapsed.TotalMilliseconds) $ControlTimeoutMs $controlDir
+  }
   if($controlVerdict -eq 'SKIP'){
    Write-Host "SKIP: unmodified control prerequisites unavailable: $controlName; see $controlDir"
    Get-Content -LiteralPath (Join-Path $controlDir 'test.log') | Write-Host
@@ -1024,9 +1038,20 @@ foreach($m in $mutants){
  $elapsedMs=[int]$clock.Elapsed.TotalMilliseconds
  if($LASTEXITCODE -ne 0){throw "Process supervisor failed: $($m.name)"}
  $receipt=Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+ if(($receipt.state -ne 0 -or $receipt.error -ne 0 -or !$receipt.exit_observed) -and $m.test -eq 'tests/test_copyengine_win.c'){
+  Write-CopyMutationDiagnostics mutant $receipt $elapsedMs $MutantTimeoutMs $dir
+ }
  if($receipt.state -ne 0){throw "Mutant not completed (never a kill): $($m.name), state=$($receipt.state), Win32=$($receipt.error), ran ${elapsedMs} ms of a ${MutantTimeoutMs} ms hang limit; see $receiptPath"}
  $exitCode=[int]$receipt.exit_code
+ if($receipt.error -ne 0 -or !$receipt.exit_observed){throw "Mutant exit could not be verified: $($m.name)"}
+ if($exitCode -eq 2 -and $m.test -eq 'tests/test_copyengine_win.c'){
+  Write-CopyMutationDiagnostics mutant $receipt $elapsedMs $MutantTimeoutMs $dir
+  throw "Copy fixture did not complete (never a kill): $($m.name)"
+ }
  $verdict=Test-WfMutant $m.name $dir $exitCode
+ if($verdict.result -ne 'KILLED' -and $m.test -eq 'tests/test_copyengine_win.c'){
+  Write-CopyMutationDiagnostics mutant $receipt $elapsedMs $MutantTimeoutMs $dir
+ }
  $verdict | Add-Member -NotePropertyName run_ms -NotePropertyValue $elapsedMs
  $verdict | Add-Member -NotePropertyName compile_ms -NotePropertyValue ([int]$compileClock.Elapsed.TotalMilliseconds)
  Write-Host "  $($m.name): ${elapsedMs} ms"

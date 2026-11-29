@@ -38,7 +38,7 @@ WfRunResult wf_run_process(const wchar_t *exe,
         const wchar_t *err,
         DWORD timeout_ms)
 {
-	WfRunResult result = {WF_RUN_START_FAILED, 0, 0};
+	WfRunResult result = {WF_RUN_START_FAILED, 0, 0, FALSE};
 	SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
 	HANDLE streams[3] = {INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE,
 	        INVALID_HANDLE_VALUE};
@@ -137,6 +137,7 @@ WfRunResult wf_run_process(const wchar_t *exe,
 			goto terminate;
 		}
 		result.exit_code = (LONG)code;
+		result.exit_observed = TRUE;
 		result.state = 0xC0000000u == (code & 0xC0000000u)
 		        ? WF_RUN_CRASHED
 		        : WF_RUN_EXITED;
@@ -193,6 +194,13 @@ done:
 	if (process.hProcess) {
 		if (WF_RUN_TERMINATE_FAILED == result.state) {
 			(void)WaitForSingleObject(process.hProcess, 2000);
+		}
+		if (!result.exit_observed &&
+		        WaitForSingleObject(process.hProcess, 0) ==
+		                WAIT_OBJECT_0 &&
+		        GetExitCodeProcess(process.hProcess, &code)) {
+			result.exit_code = (LONG)code;
+			result.exit_observed = TRUE;
 		}
 		CloseHandle(process.hProcess);
 		CloseHandle(process.hThread);

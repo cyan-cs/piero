@@ -17,6 +17,7 @@ typedef struct
 	WfRunState state;
 	DWORD error;
 	LONG exit_code;
+	BOOL exit_observed;
 } WfRunResult;
 
 /* Test tools only. command is a writable CreateProcess command line.

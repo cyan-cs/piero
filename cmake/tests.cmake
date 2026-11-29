@@ -400,6 +400,10 @@ if(WF_PWSH)
     elseif(mutant_test_name STREQUAL "test_archive")
       # Cache mutations can reach the concurrent archive-reader stress case.
       set(mutant_hang_limit 60000)
+    elseif(mutant_test_name STREQUAL "test_copyengine_win")
+      # Mutation runs include two crash cases with separate 15 s waits for
+      # boundary arrival and termination. Keep an independent hang deadline.
+      set(mutant_hang_limit 60000)
     endif()
     set(control_hang_limit ${mutant_hang_limit})
     if(mutant_test_name STREQUAL "test_batchexec" OR
@@ -415,6 +419,10 @@ if(WF_PWSH)
         mutant_test_name STREQUAL "test_archive")
       # Both ordinary tests are registered later with a 120 s timeout.
       set(control_hang_limit 120000)
+    elseif(mutant_test_name STREQUAL "test_copyengine_win")
+      # Match the ordinary integration budget for the full control, which
+      # also runs the crash cases and does not stop at the first assertion.
+      set(control_hang_limit 180000)
     endif()
     add_test(NAME release_mutations_${mutant_test_name} COMMAND ${WF_PWSH} -NoProfile -ExecutionPolicy Bypass -File
       ${CMAKE_CURRENT_SOURCE_DIR}/tools/p0/test_release_mutations.ps1
