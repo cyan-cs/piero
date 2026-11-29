@@ -123,17 +123,20 @@ manual analysis run does not cancel it through the concurrency group.
 Both compilers retain Debug/Release builds and full CTest; Debug ASan/UBSan,
 formatting, documentation, secrets and optional MSVC analysis remain present.
 Each of the 5 configurations runs `core`, `integration`, `mutation-a`,
-`mutation-b` and `mutation-state` on separate standard `windows-2025` runners.
+`mutation-b`, `mutation-state` and `crash-recovery` on separate standard
+`windows-2025` runners. The crash recovery runner runs CTest with `-j 1`.
 The mutation lanes are balanced by historical case durations. The state-gate
 mutation has its own lane because it has taken over 11 minutes on a hosted runner.
 Each runner configures and builds with the existing compiler cache, then runs
 1 CTest process. CTest still enforces `RESOURCE_LOCK` and `RUN_SERIAL`.
 
 Set `Windows tests (required)` as a required check in branch protection.
-It reconciles all 25 jobs' registered and reported tests and rejects missing
+It reconciles all 30 jobs' registered and reported tests and rejects missing
 or duplicate tests, empty groups, mismatched configurations, and unsuccessful
 jobs. Only existing hosted prerequisite tests labelled `ci-host-optional`
 may report SKIP. Their results stay SKIP and still block release qualification.
+Every `crash-recovery` test must pass. This group checks process termination at
+specific copy, save and journal boundaries; VM power-off is a separate test.
 Use `cmake/ci_test_groups.cmake` to label new tests and keep dependency or
 fixture chains in a single group. An unclassified test fails hosted validation.
 Omit `-TestGroup` for the usual local full run. For a single group, pass

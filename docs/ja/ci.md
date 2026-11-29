@@ -113,13 +113,16 @@ pushの検証は、既定のブランチだけでなく開発ブランチでも�
 
 両方のコンパイラのDebug/Releaseのビルドと全CTest、DebugのASan/UBSan、整形、資料、シークレット、
 任意のMSVC解析を続けます。5構成それぞれで`core`、`integration`、`mutation-a`、
-`mutation-b`、`mutation-state`を標準の`windows-2025`ランナーに分けます。
+`mutation-b`、`mutation-state`、`crash-recovery`を標準の`windows-2025`ランナーに分けます。
+クラッシュリカバリー専用ランナーではCTestを`-j 1`で実行します。
 Mutationの組み分けには過去の実行時間を使い、ホスト上で11分を超えたState Gate Mutationは
 単独で実行します。各ランナーは既存のコンパイラキャッシュを使ってビルドし、CTestを1プロセスだけ
 起動します。`RESOURCE_LOCK`と`RUN_SERIAL`は引き続きCTestが適用します。
 
 ブランチ保護の必須チェックに`Windows tests (required)`を指定します。
-25ジョブの登録一覧と結果を照合し、漏れ・重複・空グループ・構成の不一致・ジョブの未成功を検出します。
+30ジョブの登録一覧と結果を照合し、漏れ・重複・空グループ・構成の不一致・ジョブの未成功を検出します。
+`crash-recovery`は全件PASSを必須とし、コピー・保存・ジャーナルの処理境界でプロセスが終了した場合を検証します。
+VMの電源遮断は別の試験です。
 既存のホスト前提条件付きテストのうち、`ci-host-optional`付きのものだけSKIPを許容します。
 結果はSKIPとして残し、リリースの検証は通過しません。テストを追加する際は
 `cmake/ci_test_groups.cmake`で分類し、依存するテストやFixtureは同じグループに入れます。

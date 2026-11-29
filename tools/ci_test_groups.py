@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-GROUPS = ('core', 'integration', 'mutation-a', 'mutation-b', 'mutation-state')
+GROUPS = ('core', 'integration', 'mutation-a', 'mutation-b', 'mutation-state', 'crash-recovery')
 CONFIGURATIONS = ('clang-Debug', 'clang-Release', 'msvc-Debug', 'msvc-Release',
                   'sanitizer-Debug')
 LABEL_PREFIX = 'ci-group-'
@@ -28,6 +28,8 @@ def classify(registration):
         if name in tests or len(groups) != 1 or groups[0] not in GROUPS:
             raise ValueError(f'{name}: missing, duplicate or unknown CI group {groups}')
         optional = 'ci-host-optional' in labels
+        if optional and groups[0] == 'crash-recovery':
+            raise ValueError(f'{name}: crash recovery is required')
         if optional and props.get('SKIP_RETURN_CODE') != 77:
             raise ValueError(f'{name}: optional test lacks its prerequisite skip code')
         tests[name] = {'group': groups[0], 'optional': optional}
@@ -86,7 +88,7 @@ def check_group(report, tests, group):
     skipped = []
     for row in rows:
         name, status = row['name'], row['status']
-        if status == 'SKIP' and tests[name]['optional']:
+        if status == 'SKIP' and group != 'crash-recovery' and tests[name]['optional']:
             skipped.append(name)
         elif status != 'PASS':
             raise ValueError(f'{name}: required result is {status}')

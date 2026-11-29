@@ -17,6 +17,7 @@
 #include "edit/wf_efile_win.h"
 #include "async/wf_blocking.h"
 #include "wf_test.h"
+#include "wf_test_crash.h"
 #include "xfer/wf_copyjournal_win.h"
 
 static P0Lab lab;
@@ -1340,8 +1341,84 @@ static void wsl_files_are_saved_in_place(void)
 	wf_efile_test_force_wsl = false;
 }
 
-int main(void)
+static const wchar_t *crash_event;
+
+static bool park_save_after_aside(const wchar_t *dest, const wchar_t *aside)
 {
+	(void)dest;
+	(void)aside;
+	wf_test_crash_boundary(crash_event);
+	return false;
+}
+
+static int crash_save_child(
+        const wchar_t *folder, const wchar_t *record, const wchar_t *event_name)
+{
+	WfEncoding utf8 = {WF_ENC_UTF8, 0};
+
+	if (wcscpy_s(dir, ARRAYSIZE(dir), folder)) {
+		return 2;
+	}
+	wf_efile_set_journal(record);
+	WfLoaded loaded = load(L"crash.txt", NULL);
+	if (wf_test_failures || loaded.verdict != WF_FL_OK) {
+		return 2;
+	}
+	crash_event = event_name;
+	wf_efile_test_after_aside = park_save_after_aside;
+	(void)save_over(L"crash.txt", &loaded.stamp, "new text", utf8, false);
+	return 2; /* The parent expects the child to park until terminated. */
+}
+
+static void crash_save(void)
+{
+	wchar_t exe[1100], command[4800], event_name[80], original[1100];
+	wchar_t backup[1100], pattern[1100], temporary[1100];
+	WfCopyJournalInfo info;
+	WIN32_FIND_DATAW found;
+
+	path_of(L"crash.txt", original);
+	path_of(L"crash.txt~", backup);
+	CHECK(write_raw(original, "original", 8));
+	swprintf(event_name, 80, L"Local\\piero-editor-crash-%lu",
+	        GetCurrentProcessId());
+	DWORD length = GetModuleFileNameW(NULL, exe, (DWORD)ARRAYSIZE(exe));
+	if (!length || length >= ARRAYSIZE(exe)) {
+		CHECK_FAIL("could not locate crash test executable");
+		return;
+	}
+	swprintf(command, ARRAYSIZE(command),
+	        L"\"%ls\" --crash-child \"%ls\" \"%ls\" \"%ls\"", exe, dir,
+	        journal, event_name);
+	bool crashed = wf_test_crash_run(exe, command, event_name, NULL, NULL);
+	CHECK(crashed);
+	if (!crashed) {
+		return;
+	}
+	CHECK(wf_cj_inspect(journal, &info) && info.records > 0);
+	CHECK(INVALID_FILE_ATTRIBUTES == GetFileAttributesW(original));
+	CHECK(has_content(backup, "original", 8));
+	CHECK(1 == temporaries());
+	path_of(L".*.tmp", pattern);
+	HANDLE file = FindFirstFileW(pattern, &found);
+	CHECK(file != INVALID_HANDLE_VALUE);
+	if (file != INVALID_HANDLE_VALUE) {
+		FindClose(file);
+		path_of(found.cFileName, temporary);
+		CHECK(has_content(temporary, "new text", 8));
+		if (!wf_test_failures) {
+			CHECK(DeleteFileW(temporary));
+			CHECK(DeleteFileW(backup));
+			CHECK(DeleteFileW(journal));
+		}
+	}
+}
+
+int wmain(int argc, wchar_t **argv)
+{
+	if (argc == 5 && !wcscmp(argv[1], L"--crash-child")) {
+		return crash_save_child(argv[2], argv[3], argv[4]);
+	}
 	CHECK(p0_lab_open(&lab, "efile", 0));
 	if (!lab.area) {
 		return TEST_RESULT();
@@ -1349,6 +1426,11 @@ int main(void)
 	CHECK(p0_area_mkdir(lab.area, L"w"));
 	CHECK(p0_lab_path(&lab, L"w", dir, 1024));
 	p0_lab_path(&lab, L"efile-journal.txt", journal, 1100);
+	if (argc == 2 && !wcscmp(argv[1], L"--crash")) {
+		crash_save();
+		CHECK(0 == p0_lab_close(&lab, 0 != wf_test_failures));
+		return TEST_RESULT();
+	}
 	wf_efile_set_journal(journal);
 	loading_decides_by_content();
 	every_answer_lets_go_of_the_file();

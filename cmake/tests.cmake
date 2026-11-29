@@ -558,6 +558,8 @@ target_link_libraries(test_efile_win PRIVATE wfefile p0_lab)
 target_include_directories(test_efile_win PRIVATE tests)
 add_test(NAME efile_win COMMAND test_efile_win)
 set_tests_properties(efile_win PROPERTIES TIMEOUT 60)
+add_test(NAME efile_overwrite_crash COMMAND test_efile_win --crash)
+set_tests_properties(efile_overwrite_crash PROPERTIES TIMEOUT 60)
 
 # Injected failures during a save: the original must survive every one.
 add_executable(test_efile_faults tests/test_efile_faults.c
@@ -700,8 +702,11 @@ set_tests_properties(extract_win PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
 add_executable(test_copyengine_win tests/test_copyengine_win.c tests/wf_copyengine_quarantine.c src/xfer/wf_probe_win.c src/fs/wf_enum_win.c)
 target_link_libraries(test_copyengine_win PRIVATE wfcopyengine p0_lab p0_common shell32)
 target_include_directories(test_copyengine_win PRIVATE tests)
-add_test(NAME copyengine_win COMMAND test_copyengine_win)
+add_test(NAME copyengine_win COMMAND test_copyengine_win --integration)
 set_tests_properties(copyengine_win PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+add_test(NAME copyengine_mid_copy_crash COMMAND test_copyengine_win --mid-copy-crash)
+add_test(NAME copyengine_overwrite_crash COMMAND test_copyengine_win --overwrite-crash)
+set_tests_properties(copyengine_mid_copy_crash copyengine_overwrite_crash PROPERTIES TIMEOUT 60)
 
 # Injected failures during a copy.
 add_executable(test_copyengine_faults tests/test_copyengine_faults.c src/xfer/wf_copyjournal_win.c

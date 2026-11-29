@@ -49,7 +49,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [core, integration, mutation-a, mutation-b, mutation-state]
+        group: [core, integration, mutation-a, mutation-b, mutation-state, crash-recovery]
         build:
           - {name: clang-Debug, toolchain: clang, configuration: Debug, sanitize: false}
           - {name: clang-Release, toolchain: clang, configuration: Release, sanitize: false}

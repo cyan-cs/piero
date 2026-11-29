@@ -17,6 +17,7 @@
 #include "fs/owned_delete.h"
 #include "wf_journal_test.h"
 #include "wf_test.h"
+#include "wf_test_crash.h"
 #include "fs/wf_weakid_win.h"
 #include "xfer/wf_copyengine_win.h"
 #include "xfer/wf_probe_win.h"
@@ -1457,15 +1458,8 @@ static void the_journal_resolves_what_a_dead_writer_left(void)
 typedef struct
 {
 	int chunks;
-	wchar_t marker[1100];
+	const wchar_t *event_name;
 } ChildHooks;
-
-static bool child_checkpoint(void *ctx)
-{
-	(void)ctx;
-	Sleep(60); /* slow enough that the parent can kill it in the middle */
-	return true;
-}
 
 static void child_progress(
         void *ctx, size_t files, uint64_t bytes, const wchar_t *current)
@@ -1475,7 +1469,7 @@ static void child_progress(
 	(void)files;
 	(void)current;
 	if (++h->chunks == 3 && bytes > 0) {
-		put(h->marker, "go", 2);
+		wf_test_crash_boundary(h->event_name);
 	}
 }
 
@@ -1483,17 +1477,16 @@ static void child_progress(
 static int child_main(const wchar_t *src,
         const wchar_t *dst,
         const wchar_t *journal,
-        const wchar_t *marker)
+        const wchar_t *event_name)
 {
 	const wchar_t *names[] = {L"large.bin"};
 	WfCopySpec spec;
 	WfCopyResult r;
-	ChildHooks h = {0, {0}};
+	ChildHooks h = {0, event_name};
 	WfCopyControl ctl;
 	WfCopyJournal *j = wf_cj_open(journal);
 	WfNodeInfo d;
 
-	wcscpy_s(h.marker, 1100, marker);
 	ops = wf_probe_win();
 	memset(&spec, 0, sizeof spec);
 	wf_slot_init(&spec.slot);
@@ -1511,7 +1504,7 @@ static int child_main(const wchar_t *src,
 	spec.verify = WF_VERIFY_SHA256;
 	spec.collide = WF_COLLIDE_STOP;
 	ctl.ctx = &h;
-	ctl.checkpoint = child_checkpoint;
+	ctl.checkpoint = NULL;
 	ctl.progress = child_progress;
 	/* progress needs the hooks too */
 	if (WF_OK != wf_copyengine_run(&spec, &ctl, j, &r)) {
@@ -1520,13 +1513,19 @@ static int child_main(const wchar_t *src,
 	return 0;
 }
 
+static bool observe_live_copy(const wchar_t *journal)
+{
+	WfCopyJournalInfo info;
+
+	/* Inspection must leave the live writer's temporary alone. */
+	return 1 == temporaries(dst_dir) && wf_cj_inspect(journal, &info) &&
+	        info.records >= 1 && 1 == temporaries(dst_dir);
+}
+
 static void a_killed_copy_leaves_only_what_the_journal_can_remove(void)
 {
-	wchar_t big[1100], cmd[4800], marker[1100], j2[1100], keep[1100];
-	STARTUPINFOW si;
-	PROCESS_INFORMATION pi;
+	wchar_t big[1100], cmd[4800], event_name[80], j2[1100], keep[1100];
 	WfCopyJournalInfo rec;
-	DWORD i;
 	char srchash[P0_HASH_HEX], after[P0_HASH_HEX];
 
 	fresh_dirs();
@@ -1534,25 +1533,16 @@ static void a_killed_copy_leaves_only_what_the_journal_can_remove(void)
 	CHECK(make_pattern(big, 48u << 20, 9));
 	CHECK(hash_of(big, srchash));
 	swprintf(j2, 1100, L"%ls\\journal-b.txt", root);
-	swprintf(marker, 1100, L"%ls\\marker-b.txt", root);
+	swprintf(event_name, 80, L"Local\\piero-mid-copy-crash-%lu",
+	        GetCurrentProcessId());
 	swprintf(cmd, 4800, L"\"%ls\" --child \"%ls\" \"%ls\" \"%ls\" \"%ls\"",
-	        g_exe_w, src_dir, dst_dir, j2, marker);
-	memset(&si, 0, sizeof si);
-	si.cb = sizeof si;
-	CHECK(CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW,
-	        NULL, NULL, &si, &pi));
-	for (i = 0; i < 200 && !exists(marker); i++) {
-		Sleep(50);
+	        g_exe_w, src_dir, dst_dir, j2, event_name);
+	bool crashed = wf_test_crash_run(
+	        g_exe_w, cmd, event_name, observe_live_copy, j2);
+	CHECK(crashed);
+	if (!crashed) {
+		return;
 	}
-	CHECK(exists(marker));
-	CHECK(1 == temporaries(dst_dir)); /* the copy is half-way */
-	/* while the writer lives, recovery leaves its temporary alone */
-	CHECK(wf_cj_inspect(j2, &rec) && rec.records >= 1);
-	CHECK(1 == temporaries(dst_dir));
-	TerminateProcess(pi.hProcess, 99); /* a crash, not a clean exit */
-	WaitForSingleObject(pi.hProcess, 10000);
-	CloseHandle(pi.hProcess);
-	CloseHandle(pi.hThread);
 	CHECK(1 == temporaries(dst_dir)); /* what a crash leaves */
 	path_in(dst_dir, L"large.bin", keep);
 	CHECK(!exists(keep)); /* never a partial file under the final name */
@@ -1872,15 +1862,14 @@ static void a_dead_writers_old_version_is_put_back_never_deleted(void)
 	DeleteFileW(jp);
 }
 
-static wchar_t g_hold_marker[1100];
+static const wchar_t *g_hold_event;
 
 /* Stands in for the writer dying here: says so, and never goes on. */
 static void say_and_wait(const wchar_t *dest, const wchar_t *aside)
 {
 	(void)dest;
 	(void)aside;
-	put(g_hold_marker, "go", 2);
-	Sleep(INFINITE);
+	wf_test_crash_boundary(g_hold_event);
 }
 
 /* The test exe as the process that dies between the two renames of an
@@ -1888,7 +1877,7 @@ static void say_and_wait(const wchar_t *dest, const wchar_t *aside)
 static int child_overwrite_main(const wchar_t *src,
         const wchar_t *dst,
         const wchar_t *journal,
-        const wchar_t *marker)
+        const wchar_t *event_name)
 {
 	const wchar_t *names[] = {L"o.txt"};
 	WfCopySpec spec;
@@ -1896,7 +1885,7 @@ static int child_overwrite_main(const wchar_t *src,
 	WfCopyJournal *j = wf_cj_open(journal);
 	WfNodeInfo d;
 
-	wcscpy_s(g_hold_marker, 1100, marker);
+	g_hold_event = event_name;
 	wf_copyengine_test_after_aside = say_and_wait;
 	ops = wf_probe_win();
 	memset(&spec, 0, sizeof spec);
@@ -1920,49 +1909,53 @@ static int child_overwrite_main(const wchar_t *src,
 	return 0;
 }
 
-/* The process is killed after the old file was moved aside and before the new
- * one took its name. The next start must leave the destination holding the
- * old file, not nothing. */
+/* The final name is vacant after the old file was moved aside. */
+static bool observe_displaced_destination(const wchar_t *path)
+{
+	return !exists(path);
+}
+
 static void a_copy_killed_between_the_two_renames_keeps_the_old_file(void)
 {
-	wchar_t sp[1100], dp[1100], cmd[4800], marker[1100], jp[1100];
-	STARTUPINFOW si;
-	PROCESS_INFORMATION pi;
+	wchar_t sp[1100], dp[1100], cmd[4800], event_name[80], jp[1100];
+	wchar_t pattern[1100], aside[1100];
+	WIN32_FIND_DATAW found;
 	WfCopyJournalInfo rec;
-	DWORD i;
 
 	fresh_dirs();
 	path_in(src_dir, L"o.txt", sp);
 	path_in(dst_dir, L"o.txt", dp);
 	CHECK(put(sp, "NEW", 3) && put(dp, "OLD", 3));
 	swprintf(jp, 1100, L"%ls\\journal-d.txt", root);
-	swprintf(marker, 1100, L"%ls\\marker-d.txt", root);
-	DeleteFileW(jp);
-	DeleteFileW(marker);
+	swprintf(event_name, 80, L"Local\\piero-overwrite-crash-%lu",
+	        GetCurrentProcessId());
 	swprintf(cmd, 4800,
 	        L"\"%ls\" --child-over \"%ls\" \"%ls\" \"%ls\" \"%ls\"",
-	        g_exe_w, src_dir, dst_dir, jp, marker);
-	memset(&si, 0, sizeof si);
-	si.cb = sizeof si;
-	CHECK(CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW,
-	        NULL, NULL, &si, &pi));
-	for (i = 0; i < 200 && !exists(marker); i++) {
-		Sleep(50);
+	        g_exe_w, src_dir, dst_dir, jp, event_name);
+	bool crashed = wf_test_crash_run(
+	        g_exe_w, cmd, event_name, observe_displaced_destination, dp);
+	CHECK(crashed);
+	if (!crashed) {
+		return;
 	}
-	CHECK(exists(marker));
-	CHECK(!exists(dp)); /* the window: no file under the name */
-	TerminateProcess(pi.hProcess, 99);
-	WaitForSingleObject(pi.hProcess, 10000);
-	CloseHandle(pi.hProcess);
-	CloseHandle(pi.hThread);
 	CHECK(!exists(dp));
 	CHECK(wf_cj_inspect(jp, &rec));
 	CHECK(rec.records > 0);
 	CHECK(!exists(dp)); /* no path from receipts is executed */
 	CHECK(temporaries(dst_dir) >= 1);
+	path_in(dst_dir, L".wfcopy-*.tmp.old", pattern);
+	HANDLE file = FindFirstFileW(pattern, &found);
+	CHECK(file != INVALID_HANDLE_VALUE);
+	if (file != INVALID_HANDLE_VALUE) {
+		FindClose(file);
+		path_in(dst_dir, found.cFileName, aside);
+		CHECK(file_is(aside, "OLD"));
+	}
+	CHECK(file_is(sp, "NEW"));
 	CHECK(wf_cj_inspect(jp, &rec) && rec.records > 0);
-	DeleteFileW(jp);
-	DeleteFileW(marker);
+	if (!wf_test_failures) {
+		CHECK(DeleteFileW(jp));
+	}
 }
 
 /* The destination was proven as one folder; by the time the job starts, the
@@ -2162,6 +2155,8 @@ int main(int argc, char **argv)
 	wchar_t **wargv;
 	int wargc;
 	bool recycle_available = true;
+	bool mid_copy = argc == 2 && !strcmp(argv[1], "--mid-copy-crash");
+	bool overwrite = argc == 2 && !strcmp(argv[1], "--overwrite-crash");
 
 	wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
 	wcscpy_s(g_exe_w, 1024, wargv[0]);
@@ -2180,6 +2175,25 @@ int main(int argc, char **argv)
 	wcscpy_s(root, 1024, lab.root);
 	while (wcslen(root) > 3 && L'\\' == root[wcslen(root) - 1]) {
 		root[wcslen(root) - 1] = 0;
+	}
+	if (mid_copy || overwrite) {
+		if (mid_copy) {
+			a_killed_copy_leaves_only_what_the_journal_can_remove();
+		} else {
+			a_copy_killed_between_the_two_renames_keeps_the_old_file();
+		}
+		if (!wf_test_failures) {
+			clean_up();
+			if (mid_copy) {
+				wchar_t path[1100];
+
+				swprintf(path, 1100, L"%ls\\journal-b.txt",
+				        root);
+				CHECK(DeleteFileW(path));
+			}
+		}
+		CHECK(0 == p0_lab_close(&lab, 0 != wf_test_failures));
+		return TEST_RESULT();
 	}
 	{
 		WfNodeInfo node;
@@ -2232,15 +2246,19 @@ int main(int argc, char **argv)
 		the_object_the_shell_takes_must_be_the_one_that_was_checked();
 	}
 	the_journal_resolves_what_a_dead_writer_left();
-	a_killed_copy_leaves_only_what_the_journal_can_remove();
+	/* The standalone mutation driver still exercises the complete suite. */
+	if (argc == 1) {
+		a_killed_copy_leaves_only_what_the_journal_can_remove();
+	}
 	a_moved_folder_that_changed_meanwhile_is_kept();
 	a_dead_writers_old_version_is_put_back_never_deleted();
-	a_copy_killed_between_the_two_renames_keeps_the_old_file();
+	if (argc == 1) {
+		a_copy_killed_between_the_two_renames_keeps_the_old_file();
+	}
 	clean_up();
 	{
 		static const wchar_t *const extra[] = {L"journal-a.txt",
-		        L"journal-b.txt", L"marker-b.txt", L"journal-c.txt",
-		        L"journal-d.txt", L"marker-d.txt"};
+		        L"journal-b.txt", L"journal-c.txt", L"journal-d.txt"};
 		size_t i;
 
 		for (i = 0; i < WF_ARRAY_LEN(extra); i++) {

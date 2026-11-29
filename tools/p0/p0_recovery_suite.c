@@ -218,12 +218,20 @@ static int one_case(const wchar_t *exe, int directory, int point, FILE *csv)
 	            NULL, NULL, &startup, &process)) {
 		goto done;
 	}
-	if (WAIT_OBJECT_0 != WaitForSingleObject(process.hProcess, 15000)) {
+	DWORD stopped = WaitForSingleObject(process.hProcess, 15000);
+	if (stopped != WAIT_OBJECT_0) {
 		TerminateProcess(process.hProcess, 99);
+		WaitForSingleObject(process.hProcess, 15000);
 	}
-	GetExitCodeProcess(process.hProcess, &exit_code);
+	BOOL queried = GetExitCodeProcess(process.hProcess, &exit_code);
 	CloseHandle(process.hThread);
 	CloseHandle(process.hProcess);
+	if (stopped != WAIT_OBJECT_0 || !queried) {
+		fprintf(stderr,
+		        "Crash child did not exit as expected: wait=%lu\n",
+		        stopped);
+		goto done;
+	}
 	h = CreateFileW(journal, GENERIC_READ, FILE_SHARE_READ, NULL,
 	        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
 	if (INVALID_HANDLE_VALUE == h) {

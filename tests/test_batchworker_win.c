@@ -400,11 +400,14 @@ static bool run_child(void)
 	            NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
 		return false;
 	}
-	WaitForSingleObject(pi.hProcess, 60000);
-	GetExitCodeProcess(pi.hProcess, &code);
+	DWORD stopped = WaitForSingleObject(pi.hProcess, 60000);
+	if (stopped != WAIT_OBJECT_0 && TerminateProcess(pi.hProcess, 99)) {
+		WaitForSingleObject(pi.hProcess, 5000);
+	}
+	BOOL queried = GetExitCodeProcess(pi.hProcess, &code);
 	CloseHandle(pi.hProcess);
 	CloseHandle(pi.hThread);
-	return DEAD == code;
+	return stopped == WAIT_OBJECT_0 && queried && DEAD == code;
 }
 
 static bool the_one_journal(wchar_t out[PATHLEN])
@@ -491,14 +494,23 @@ static void a_damaged_journal_is_kept_and_reported_not_guessed_from(void)
 int main(int argc, char **argv)
 {
 	wchar_t tmp[MAX_PATH];
+	LARGE_INTEGER started;
 
 	if (2 == argc && !strcmp(argv[1], "--child")) {
 		return child_main();
 	}
-	GetTempPathW(MAX_PATH, tmp);
-	swprintf(root, MAX_PATH + 40, L"%lspiero-batchworker-%lu", tmp,
-	        GetCurrentProcessId());
-	CreateDirectoryW(root, NULL);
+	DWORD length = GetTempPathW(MAX_PATH, tmp);
+	if (!length || length >= MAX_PATH ||
+	        !QueryPerformanceCounter(&started) ||
+	        swprintf(root, ARRAYSIZE(root),
+	                L"%lspiero-batchworker-%lu-%llx", tmp,
+	                GetCurrentProcessId(),
+	                (unsigned long long)started.QuadPart) < 0 ||
+	        !CreateDirectoryW(root, NULL)) {
+		CHECK_FAIL("could not create a fresh batch worker fixture "
+		           "directory");
+		return TEST_RESULT();
+	}
 	esc_in_the_middle_puts_every_name_back();
 	stopping_the_worker_during_a_run_puts_the_names_back_first();
 	one_request_at_a_time_and_nothing_runs_for_a_refused_plan();

@@ -45,7 +45,7 @@ wf_label_ci_tests(core
   wslops xfer
 )
 wf_label_ci_tests(integration
-  async_win basic_file_operations batch_e2e batchexec batchworker_win
+  async_win basic_file_operations batch_e2e
   candworker_win clipboard clipboard_e2e config_save_win config_win
   continue_session copy_acceptance copy_source_win copyengine_win copyworker_win
   dechost_win decode_win decoder_startup diag_win dirpreview_win dirsize
@@ -55,13 +55,17 @@ wf_label_ci_tests(integration
   images_e2e imageworker_precondition imageworker_win integrity_batch
   integrity_win keyboard_profiles launchworker_win listing listing_perf lock
   lock_copy_e2e lock_rename_e2e markdown_e2e ntfsfacts_e2e p0_s08s10 pictures
-  preview_lifetime preview_win product_tui recovery_crash recovery_win
+  preview_lifetime preview_win product_tui recovery_win
   resources_e2e run_win sanitizer_detect_asan sanitizer_detect_dll_global
   sanitizer_detect_ubsan sanitizer_product_version search_e2e searchworker_win
-  shutdown_go sizeworker_win source_guard_win state_gate storage_evidence
-  storage_win syntax_e2e syntax_loader table_win tabs_e2e terminal
+  shutdown_go sizeworker_win source_guard_win state_gate
+  syntax_e2e syntax_loader table_win tabs_e2e terminal
   terminal_here_e2e theme_ui ui_audit verify_win watch_e2e wsl_real
   xfer_lifetime xfer_win
+)
+wf_label_ci_tests(crash-recovery
+  batchexec batchworker_win storage_evidence storage_win
+  copyengine_mid_copy_crash copyengine_overwrite_crash efile_overwrite_crash recovery_crash
 )
 wf_label_ci_tests(mutation-a
   log_mutations release_mutations_test_app release_mutations_test_blocking

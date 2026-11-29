@@ -52,6 +52,14 @@ class TestGroups(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'fixture spans'):
             groups.classify(inventory)
 
+    def test_crash_recovery_cannot_be_optional(self):
+        inventory = sample_inventory()
+        crash = next(test for test in inventory['tests'] if test['name'] == 'crash-recovery')
+        crash['properties'][0]['value'].append('ci-host-optional')
+        crash['properties'].append({'name': 'SKIP_RETURN_CODE', 'value': 77})
+        with self.assertRaisesRegex(ValueError, 'crash recovery is required'):
+            groups.classify(inventory)
+
     def test_cannot_hide_missing_duplicate_skipped_or_not_run_tests(self):
         tests = groups.classify(sample_inventory())
         for rows in ((), (('core', 'PASS'), ('core', 'PASS')), (('integration', 'PASS'),),
@@ -76,6 +84,20 @@ class TestGroups(unittest.TestCase):
                     (folder / 'ci-results.json').write_text(
                         json.dumps(report((group, 'PASS'))), encoding='utf-8')
             self.assertTrue(groups.reconcile(root, '1', 'commit'))
+            self.assertEqual(len(list(root.iterdir())), 30)
+            crash_folder = root / 'tests-sanitizer-Debug-crash-recovery-1'
+            crash_report = crash_folder / 'ci-results.json'
+            for verdict in ('FAIL', 'SKIP', 'CANCELLED', 'NOT RUN'):
+                with self.subTest(verdict=verdict), self.assertRaises(ValueError):
+                    crash_report.write_text(json.dumps(report(('crash-recovery', verdict))),
+                                            encoding='utf-8')
+                    groups.reconcile(root, '1', 'commit')
+            crash_report.write_text(json.dumps(report(('crash-recovery', 'PASS'))),
+                                    encoding='utf-8')
+            crash_folder.rename(crash_folder.with_name('cancelled'))
+            with self.assertRaisesRegex(ValueError, 'Unexpected artifact set'):
+                groups.reconcile(root, '1', 'commit')
+            crash_folder.with_name('cancelled').rename(crash_folder)
             duplicate = root / 'tests-clang-Debug-core-copy-1'
             duplicate.mkdir()
             with self.assertRaisesRegex(ValueError, 'Unexpected artifact set'):

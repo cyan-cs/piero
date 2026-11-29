@@ -328,15 +328,17 @@ static int fixture_create(
 		return 0;
 	}
 	if (WAIT_OBJECT_0 != WaitForSingleObject(pi.hProcess, 10000)) {
-		TerminateProcess(pi.hProcess, 99);
+		if (TerminateProcess(pi.hProcess, 99)) {
+			WaitForSingleObject(pi.hProcess, 5000);
+		}
 		CloseHandle(pi.hThread);
 		CloseHandle(pi.hProcess);
 		return 0;
 	}
-	GetExitCodeProcess(pi.hProcess, &f->child_exit);
+	BOOL queried = GetExitCodeProcess(pi.hProcess, &f->child_exit);
 	CloseHandle(pi.hThread);
 	CloseHandle(pi.hProcess);
-	if (f->child_exit != (1 == crash ? CRASH_CODE : 0) ||
+	if (!queried || f->child_exit != (1 == crash ? CRASH_CODE : 0) ||
 	        !fixture_load(f)) {
 		return 0;
 	}

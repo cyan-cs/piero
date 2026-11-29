@@ -11,10 +11,11 @@ param(
   [string]$BuildDirectory = 'out/pub-clang',
   [ValidateRange(1,64)][int]$BuildJobs = 6, # lower both on a machine short of memory
   [ValidateRange(1,64)][int]$TestJobs = 2,
-  [ValidateSet('core','integration','mutation-a','mutation-b','mutation-state')][string]$TestGroup
+  [ValidateSet('core','integration','mutation-a','mutation-b','mutation-state','crash-recovery')][string]$TestGroup
 )
 $ErrorActionPreference = 'Stop'
 if ($TestGroup -and ($SafeOnly -or $BuildOnly)) { throw 'TestGroup requires a full run of the selected group' }
+if ($TestGroup -eq 'crash-recovery') { $TestJobs = 1 }
 . (Join-Path $PSScriptRoot 'wf_toolchain.ps1')
 Initialize-WfToolchain
 . (Join-Path $PSScriptRoot 'wf_vs.ps1')
