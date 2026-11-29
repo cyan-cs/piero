@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "../fs/owned_delete.h"
+#include "../fs/wf_fileops_win.h"
 #include "../path/wf_path.h"
 #include "wf_recycle_win.h"
 #include "wf_verify.h"
@@ -16,8 +17,6 @@
 #include "../base/wf_mem.h"
 
 #define CHUNK (1u << 20)
-#define STREAM_MAX_COUNT 16u
-#define STREAM_MAX_BYTES (1u << 20)
 #define FREE_MARGIN (1u << 20)
 #define MAX_DEPTH 64u
 #define SOURCE_PROOF_MAX 128u
@@ -380,77 +379,34 @@ static bool source_listing_same(
 
 typedef struct
 {
-	wchar_t name[MAX_PATH + 36];
-	uint64_t size;
 	HANDLE source, destination;
-} StreamItem;
+} StreamHandles;
 
 typedef struct
 {
-	StreamItem v[STREAM_MAX_COUNT];
-	size_t n;
-	bool supported;
+	WfFileStreams entries;
+	StreamHandles handles[WF_FILE_STREAM_MAX];
 } Streams;
 
 static void streams_close(Streams *s)
 {
-	for (size_t i = 0; i < s->n; i++) {
-		if (s->v[i].source) {
-			CloseHandle(s->v[i].source);
+	for (size_t i = 0; i < s->entries.n; i++) {
+		if (s->handles[i].source) {
+			CloseHandle(s->handles[i].source);
 		}
-		if (s->v[i].destination) {
-			CloseHandle(s->v[i].destination);
+		if (s->handles[i].destination) {
+			CloseHandle(s->handles[i].destination);
 		}
 	}
 	memset(s, 0, sizeof *s);
 }
 
-/* Enumeration is a complete manifest or an error, never a partial success.
- * ERROR_INVALID_PARAMETER is the documented no-stream-support result. */
-static bool list_streams(const wchar_t *x_path, Streams *out, DWORD *error)
+static bool list_streams(const wchar_t *path, WfFileStreams *out, DWORD *error)
 {
-	WIN32_FIND_STREAM_DATA data;
-	HANDLE f = FindFirstStreamW(x_path, FindStreamInfoStandard, &data, 0);
-
-	memset(out, 0, sizeof *out);
-	*error = 0;
-	if (INVALID_HANDLE_VALUE == f) {
-		*error = GetLastError();
-		if (ERROR_HANDLE_EOF == *error ||
-		        ERROR_INVALID_PARAMETER == *error) {
-			out->supported = ERROR_HANDLE_EOF == *error;
-			*error = 0;
-			return true;
-		}
-		return false;
-	}
-	out->supported = true;
-	do {
-		if (!wcscmp(data.cStreamName, L"::$DATA")) {
-			continue;
-		}
-		if (out->n == STREAM_MAX_COUNT ||
-		        data.StreamSize.QuadPart < 0 ||
-		        (uint64_t)data.StreamSize.QuadPart > STREAM_MAX_BYTES) {
-			*error = ERROR_NOT_SUPPORTED;
-			FindClose(f);
-			return false;
-		}
-		StreamItem *item = &out->v[out->n++];
-		wcscpy_s(
-		        item->name, WF_ARRAY_LEN(item->name), data.cStreamName);
-		item->size = (uint64_t)data.StreamSize.QuadPart;
-	} while (FindNextStreamW(f, &data));
-	*error = GetLastError();
-	FindClose(f);
-	if (ERROR_HANDLE_EOF != *error) {
-		return false;
-	}
-	*error = 0;
-	return true;
+	return WF_FILE_STREAMS_OK == wf_file_streams(path, out, false, error);
 }
 
-static bool streams_same(const Streams *a, const Streams *b)
+static bool streams_same(const WfFileStreams *a, const WfFileStreams *b)
 {
 	if (a->n != b->n) {
 		return false;
@@ -495,7 +451,8 @@ static bool compare_stream(Run *r,
 static bool copy_one_stream(Run *r,
         const wchar_t *from_x,
         const wchar_t *to_x,
-        StreamItem *s,
+        const WfFileStream *s,
+        StreamHandles *handles,
         const FILE_ID_INFO *sid,
         const FILE_ID_INFO *did,
         DWORD *error)
@@ -559,15 +516,15 @@ static bool copy_one_stream(Run *r,
 	}
 	CloseHandle(out);
 	out = INVALID_HANDLE_VALUE;
-	s->destination = CreateFileW(b, GENERIC_READ,
+	handles->destination = CreateFileW(b, GENERIC_READ,
 	        FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0,
 	        NULL);
-	if (s->destination == INVALID_HANDLE_VALUE) {
+	if (handles->destination == INVALID_HANDLE_VALUE) {
 		*error = GetLastError();
-		s->destination = NULL;
+		handles->destination = NULL;
 		goto done;
 	}
-	s->source = in;
+	handles->source = in;
 	in = INVALID_HANDLE_VALUE;
 	ok = true;
 done:
@@ -667,8 +624,8 @@ static void proofs_release_destinations(Run *r)
 			CloseHandle(p->destination);
 			p->destination = NULL;
 		}
-		for (size_t i = 0; i < p->streams.n; i++) {
-			StreamItem *v = &p->streams.v[i];
+		for (size_t i = 0; i < p->streams.entries.n; i++) {
+			StreamHandles *v = &p->streams.handles[i];
 			if (v->destination) {
 				CloseHandle(v->destination);
 				v->destination = NULL;
@@ -701,9 +658,10 @@ static bool proofs_reopen_destinations(
 			free(path);
 			return false;
 		}
-		for (size_t i = 0; i < p->streams.n; i++) {
-			StreamItem *v = &p->streams.v[i];
-			wchar_t *stream = cat3(path, L"", v->name);
+		for (size_t i = 0; i < p->streams.entries.n; i++) {
+			StreamHandles *v = &p->streams.handles[i];
+			wchar_t *stream =
+			        cat3(path, L"", p->streams.entries.v[i].name);
 
 			if (!stream) {
 				free(path);
@@ -752,7 +710,7 @@ static bool proofs_valid(Run *r)
 	DWORD error = 0;
 	for (SourceProof *p = r->proof; p; p = p->next) {
 		Stamp bound;
-		Streams now;
+		WfFileStreams now;
 		HANDLE h = CreateFileW(p->path, FILE_READ_ATTRIBUTES,
 		        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
 		        NULL, OPEN_EXISTING,
@@ -766,7 +724,8 @@ static bool proofs_valid(Run *r)
 			CloseHandle(h);
 		}
 		if (!same || !list_streams(p->path, &now, &error) ||
-		        !streams_same(&p->streams, &now) || !keep_going(r)) {
+		        !streams_same(&p->streams.entries, &now) ||
+		        !keep_going(r)) {
 			return false;
 		}
 		if (!p->destination_path) {
@@ -777,7 +736,7 @@ static bool proofs_valid(Run *r)
 		}
 		wchar_t *dest = final_path_of(p->destination);
 		bool good = dest && list_streams(dest, &now, &error) &&
-		        streams_same(&p->streams, &now) &&
+		        streams_same(&p->streams.entries, &now) &&
 		        compare_stream(r, p->source, p->destination,
 		                &p->before.id, &p->made.id, p->before.size,
 		                &error);
@@ -786,11 +745,11 @@ static bool proofs_valid(Run *r)
 		if (!good) {
 			return false;
 		}
-		for (size_t i = 0; i < p->streams.n; i++) {
-			StreamItem *s = &p->streams.v[i];
+		for (size_t i = 0; i < p->streams.entries.n; i++) {
+			StreamHandles *s = &p->streams.handles[i];
 			if (!compare_stream(r, s->source, s->destination,
-			            &p->before.id, &p->made.id, s->size,
-			            &error)) {
+			            &p->before.id, &p->made.id,
+			            p->streams.entries.v[i].size, &error)) {
 				return false;
 			}
 		}
@@ -958,29 +917,6 @@ static bool set_dest_times(HANDLE dest, HANDLE source)
 	        SetFileInformationByHandle(dest, FileBasicInfo, &b, sizeof b);
 }
 
-static bool rename_noclobber(HANDLE h, const wchar_t *target_x, DWORD *error)
-{
-	size_t bytes = wcslen(target_x) * sizeof(wchar_t);
-	FILE_RENAME_INFO *info = calloc(1, sizeof *info + bytes);
-	bool ok;
-
-	if (!info) {
-		*error = ERROR_NOT_ENOUGH_MEMORY;
-		return false;
-	}
-	info->ReplaceIfExists = FALSE;
-	info->RootDirectory = NULL;
-	info->FileNameLength = (DWORD)bytes;
-	memcpy(info->FileName, target_x, bytes);
-	ok = SetFileInformationByHandle(h, FileRenameInfo, info,
-	             (DWORD)(sizeof *info + bytes)) != 0;
-	if (!ok) {
-		*error = GetLastError();
-	}
-	free(info);
-	return ok;
-}
-
 /*
  * A folder the job works in or from is held open for the whole job, without
  * delete sharing, and must be the object that was checked. While it is held it
@@ -1100,7 +1036,8 @@ static Outcome copy_file(Run *r,
 	uint64_t copied = 0;
 	WfStageMachine m;
 	ULARGE_INTEGER avail;
-	Streams streams = {0}, again;
+	Streams streams = {0};
+	WfFileStreams again;
 	size_t verified_streams = 0;
 	WfIntegrityReport irep;
 	WfCopyFailKind why = WF_CF_WRITE_FAILED;
@@ -1242,21 +1179,22 @@ static Outcome copy_file(Run *r,
 		r->bytes_done += got;
 		report_progress(r, leaf);
 	}
-	if (!list_streams(src_x, &streams, &error)) {
+	if (!list_streams(src_x, &streams.entries, &error)) {
 		note_failure(r, rel, WF_CF_SOURCE_UNREADABLE, error);
 		goto done;
 	}
-	for (size_t i = 0; i < streams.n; i++) {
-		if (!copy_one_stream(r, src_x, tmp_x, &streams.v[i], &s0.id,
-		            &tmp_stamp.id, &error)) {
+	for (size_t i = 0; i < streams.entries.n; i++) {
+		if (!copy_one_stream(r, src_x, tmp_x, &streams.entries.v[i],
+		            &streams.handles[i], &s0.id, &tmp_stamp.id,
+		            &error)) {
 			note_failure(r, rel, WF_CF_VERIFY_FAILED, error);
 			goto done;
 		}
 	}
 	if (!list_streams(src_x, &again, &error) ||
-	        !streams_same(&streams, &again) ||
+	        !streams_same(&streams.entries, &again) ||
 	        !list_streams(tmp_x, &again, &error) ||
-	        !streams_same(&streams, &again)) {
+	        !streams_same(&streams.entries, &again)) {
 		note_failure(r, rel, WF_CF_VERIFY_FAILED,
 		        error ? error : ERROR_INVALID_DATA);
 		goto done;
@@ -1313,7 +1251,7 @@ static Outcome copy_file(Run *r,
 	}
 	/* give it its name */
 	if (!replace) {
-		if (!rename_noclobber(out, dst_x, &error)) {
+		if (!wf_file_rename_noclobber(out, dst_x, &error)) {
 			note_failure(r, rel,
 			        ERROR_ALREADY_EXISTS == error ||
 			                        ERROR_FILE_EXISTS == error
@@ -1375,7 +1313,7 @@ static Outcome copy_file(Run *r,
 		 * nothing is moved. */
 		journalled = aside_x && wf_cj_aside(r->jr, dst, aside, &d0.id);
 		if (!aside_x || !journalled ||
-		        !rename_noclobber(old, aside_x, &error)) {
+		        !wf_file_rename_noclobber(old, aside_x, &error)) {
 			if (!error) {
 				error = GetLastError();
 			}
@@ -1391,10 +1329,10 @@ static Outcome copy_file(Run *r,
 		if (wf_copyengine_test_after_aside) {
 			wf_copyengine_test_after_aside(dst, aside);
 		}
-		if (!rename_noclobber(out, dst_x, &error)) {
+		if (!wf_file_rename_noclobber(out, dst_x, &error)) {
 			DWORD back = 0;
 
-			if (rename_noclobber(old, dst_x, &back)) {
+			if (wf_file_rename_noclobber(old, dst_x, &back)) {
 				wf_cj_gone(r->jr, &d0.id);
 				note_failure(
 				        r, rel, WF_CF_COMMIT_FAILED, error);
@@ -1429,7 +1367,7 @@ static Outcome copy_file(Run *r,
 		free(aside);
 		r->res->overwritten++;
 	}
-	verified_streams = streams.n;
+	verified_streams = streams.entries.n;
 	if (r->stage && !r->plan.removes_source &&
 	        INVALID_HANDLE_VALUE != out) {
 		/* finished and verified: what it is now is what may be published */
@@ -1591,7 +1529,7 @@ static Outcome copy_dir_into(Run *r,
 	Outcome result = OUT_FAILED;
 	Stamp ss;
 	DWORD error;
-	Streams streams;
+	WfFileStreams streams;
 	bool merge = false; /* the folder was there: entered, not made */
 	WfFileId here = {
 	        0}; /* the folder entered, as it was held (merge only) */
@@ -1909,7 +1847,7 @@ static bool commit_staging(const wchar_t *stage_x,
 		CloseHandle(h);
 		return false;
 	}
-	ok = rename_noclobber(h, final_x, error);
+	ok = wf_file_rename_noclobber(h, final_x, error);
 	CloseHandle(h);
 	return ok;
 }

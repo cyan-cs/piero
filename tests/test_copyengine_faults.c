@@ -880,7 +880,7 @@ static void stream_and_recycle_contracts(void)
 	swprintf(ads, 1200, L"%ls:meta", src);
 	swprintf(made, 1200, L"%ls\\ads.bin", dst_dir);
 	CHECK(put(src, "main", 4) && put(ads, "stream", 6));
-	for (unsigned fault = 0; fault < 4; fault++) {
+	for (unsigned fault = 0; fault < 5; fault++) {
 		reset();
 		if (fault == 0) {
 			g_first_stream_error = ERROR_ACCESS_DENIED;
@@ -894,6 +894,15 @@ static void stream_and_recycle_contracts(void)
 		if (fault == 3) {
 			g_fail_basic = true;
 		}
+		if (fault == 4) {
+			WfFileStreams streams;
+			DWORD error;
+
+			g_first_stream_error = ERROR_NOT_SUPPORTED;
+			CHECK(WF_FILE_STREAMS_OK ==
+			        wf_file_streams(src, &streams, true, &error));
+			CHECK(0 == streams.n && 0 == error);
+		}
 		r = attempt(L"ads.bin", WF_COLLIDE_STOP, WF_VERIFY_SHA256);
 		CHECK(!r.files_copied && r.files_failed == 1 &&
 		        r.failure_total && !exists(made));
@@ -905,6 +914,9 @@ static void stream_and_recycle_contracts(void)
 		}
 		if (fault == 3) {
 			CHECK(r.failures[0].kind == WF_CF_METADATA_FAILED);
+		}
+		if (fault == 4) {
+			CHECK(r.failures[0].error == ERROR_NOT_SUPPORTED);
 		}
 		wf_copyresult_free(&r);
 	}

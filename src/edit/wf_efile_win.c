@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "../fs/owned_delete.h"
+#include "../fs/wf_fileops_win.h"
 #include "../fs/wf_loc.h"
 #include "../fs/wf_sftpplace_win.h"
 #include "../fs/wf_wslrm_win.h"
@@ -15,8 +16,6 @@
 #include "../xfer/wf_copyjournal_win.h"
 #include "../base/wf_macro.h"
 
-#define STREAM_MAX_COUNT 16u
-#define STREAM_MAX_BYTES (1u << 20)
 #define FREE_SPACE_MARGIN (1u << 20)
 #define CHUNK (1u << 20)
 
@@ -420,58 +419,6 @@ static WfStatus sv(
 	return WF_OK;
 }
 
-typedef struct
-{
-	WCHAR streams[STREAM_MAX_COUNT][MAX_PATH + 36];
-	uint64_t stream_size[STREAM_MAX_COUNT];
-	unsigned n;
-} Streams;
-
-/* The named streams of a file; false if they would not all be kept. */
-static bool list_streams(
-        const wchar_t *path, Streams *s, DWORD *error, const char **why)
-{
-	WIN32_FIND_STREAM_DATA data;
-	HANDLE f = FindFirstStreamW(path, FindStreamInfoStandard, &data, 0);
-
-	s->n = 0;
-	if (INVALID_HANDLE_VALUE == f) {
-		*error = GetLastError();
-		if (ERROR_HANDLE_EOF == *error ||
-		        ERROR_INVALID_PARAMETER == *error ||
-		        ERROR_NOT_SUPPORTED == *error) {
-			*error = 0; /* no streams, or a volume without them */
-			return true;
-		}
-		*why = "alternate streams could not be listed";
-		return false;
-	}
-	do {
-		if (!wcscmp(data.cStreamName, L"::$DATA")) {
-			continue;
-		}
-		if (s->n >= STREAM_MAX_COUNT ||
-		        (uint64_t)data.StreamSize.QuadPart > STREAM_MAX_BYTES) {
-			FindClose(f);
-			*why = "has alternate data streams that would not be "
-			       "kept";
-			return false;
-		}
-		wcsncpy_s(s->streams[s->n], MAX_PATH + 36, data.cStreamName,
-		        _TRUNCATE);
-		s->stream_size[s->n] = (uint64_t)data.StreamSize.QuadPart;
-		s->n++;
-	} while (FindNextStreamW(f, &data));
-	*error = GetLastError();
-	FindClose(f);
-	if (*error != ERROR_HANDLE_EOF) {
-		*why = "alternate streams could not be listed";
-		return false;
-	}
-	*error = 0;
-	return true;
-}
-
 static bool copy_stream(const wchar_t *from,
         const wchar_t *to,
         const wchar_t *stream,
@@ -736,29 +683,6 @@ static WfStatus journal_refusal(WfSaveResult *out,
 
 /* Renames the object behind `h` to `target` (an extended path) without ever
  * replacing something: a taken name is an error. */
-static bool rename_noclobber(HANDLE h, const wchar_t *target, DWORD *error)
-{
-	size_t bytes = wcslen(target) * sizeof(wchar_t);
-	FILE_RENAME_INFO *info = calloc(1, sizeof *info + bytes);
-	bool ok;
-
-	if (!info) {
-		*error = ERROR_NOT_ENOUGH_MEMORY;
-		return false;
-	}
-	info->ReplaceIfExists = FALSE;
-	info->RootDirectory = NULL;
-	info->FileNameLength = (DWORD)bytes;
-	memcpy(info->FileName, target, bytes);
-	ok = SetFileInformationByHandle(h, FileRenameInfo, info,
-	             (DWORD)(sizeof *info + bytes)) != 0;
-	if (!ok) {
-		*error = GetLastError();
-	}
-	free(info);
-	return ok;
-}
-
 /* The original's creation time and file attributes, onto the new file. */
 static void carry_basic(HANDLE to, HANDLE from)
 {
@@ -1206,7 +1130,7 @@ done:
 static WfStatus check_target(const wchar_t *ext,
         const WfFileStamp *was,
         WfFileStamp *now,
-        Streams *streams,
+        WfFileStreams *streams,
         WfSaveResult *out,
         HANDLE *keep)
 {
@@ -1216,7 +1140,6 @@ static WfStatus check_target(const wchar_t *ext,
 	        FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
 	        FILE_FLAG_OPEN_REPARSE_POINT, NULL);
 	DWORD error = 0;
-	const char *why = NULL;
 
 	if (INVALID_HANDLE_VALUE == h) {
 		error = GetLastError();
@@ -1277,9 +1200,17 @@ static WfStatus check_target(const wchar_t *ext,
 			        "the file changed on disk since it was opened");
 		}
 	}
-	if (!list_streams(ext, streams, &error, &why)) {
+	WfFileStreamsResult listed =
+	        wf_file_streams(ext, streams, true, &error);
+	if (WF_FILE_STREAMS_OK != listed) {
 		CloseHandle(h);
-		return sv(out, WF_SV_UNSAFE, error, why);
+		if (WF_FILE_STREAMS_LIMIT == listed) {
+			return sv(out, WF_SV_UNSAFE, 0,
+			        "has alternate data streams that would not be "
+			        "kept");
+		}
+		return sv(out, WF_SV_UNSAFE, error,
+		        "alternate streams could not be listed");
 	}
 	if (keep) {
 		*keep = h; /* the object that was just checked, still held */
@@ -1306,7 +1237,7 @@ WfStatus wf_efile_save_over(const wchar_t *path,
 	HANDLE oh = INVALID_HANDLE_VALUE;
 	const wchar_t *leaf;
 	WfFileStamp now, again;
-	Streams streams;
+	WfFileStreams streams;
 	HANDLE h;
 	DWORD error = 0;
 	FILE_ID_INFO created;
@@ -1418,8 +1349,8 @@ WfStatus wf_efile_save_over(const wchar_t *path,
 		goto done;
 	}
 	for (i = 0; i < streams.n; i++) {
-		if (!copy_stream(ext, tmp, streams.streams[i],
-		            streams.stream_size[i], &error)) {
+		if (!copy_stream(ext, tmp, streams.v[i].name, streams.v[i].size,
+		            &error)) {
 			CloseHandle(h);
 			drop_temp(tmp, &created, out);
 			s = sv(out, WF_SV_IO, error,
@@ -1484,7 +1415,7 @@ WfStatus wf_efile_save_over(const wchar_t *path,
 		        out, open_why, open_error, recording_failed);
 		goto done;
 	}
-	if (!rename_noclobber(oh, aside, &error)) {
+	if (!wf_file_rename_noclobber(oh, aside, &error)) {
 		CloseHandle(oh);
 		CloseHandle(h);
 		drop_temp(tmp, &created, out);
@@ -1501,10 +1432,10 @@ WfStatus wf_efile_save_over(const wchar_t *path,
 		s = sv(out, WF_SV_IO, 0, "interrupted");
 		goto done;
 	}
-	if (!rename_noclobber(h, ext, &error)) {
+	if (!wf_file_rename_noclobber(h, ext, &error)) {
 		DWORD back = 0;
 
-		if (rename_noclobber(oh, ext, &back)) {
+		if (wf_file_rename_noclobber(oh, ext, &back)) {
 			CloseHandle(oh);
 			CloseHandle(h);
 			drop_temp(tmp, &created, out);
