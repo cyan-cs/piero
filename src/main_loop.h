@@ -148,8 +148,9 @@ typedef struct
 	bool update_auto_attempted;
 	const wchar_t *config_path; /* where they are saved; NULL: nowhere */
 	WfConfigFile cfgfile; /* the file as it was last read or written */
-	bool first_run;       /* show the theme screen before the files */
-	WfColorDepth depth;   /* what the presenter is set to */
+	bool first_run;
+	bool show_setup;
+	WfColorDepth depth; /* what the presenter is set to */
 	WfDiagnostics
 	        *diagnostics;   /* borrowed; all writes are from this thread */
 	DWORD diagnostic_error; /* reported after restoring the terminal */

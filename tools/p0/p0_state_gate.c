@@ -1533,6 +1533,69 @@ static bool gate_first_run_end(Gate *g, Ev *e, bool ok, int fails)
 	return ok;
 }
 
+static bool gate_first_run_updates(Ev *e)
+{
+	static const char tag[] = "first_run_updates_consent";
+	static const char prompt[] = "Check for updates automatically?";
+	Gate *g;
+	Product *pr;
+	bool ok = false;
+	int fails = e->fails;
+
+	if (!gate_wanted(tag)) {
+		return true;
+	}
+	g = calloc(1, sizeof *g);
+	if (!g) {
+		return false;
+	}
+	pr = &g->pr;
+	if (!gate_open(g, e, tag) ||
+	        !gate_write(g->cfg, "[meta]\r\nschema_version = 1\r\n") ||
+	        !gate_launch(g) ||
+	        !gate_check(g, "existing_config_no_prompt",
+	                !strstr(pr->screen, prompt), "no update prompt") ||
+	        !gate_quit(g)) {
+		goto done;
+	}
+	pr->started = theme_start(pr, &pr->p, g->browse, false, L"en");
+	if (!pr->started ||
+	        !product_wait(&pr->p, "Choose your language", pr->screen,
+	                sizeof pr->screen)) {
+		goto done;
+	}
+	pty_send(&pr->p, "\r", 1);
+	if (!product_wait(&pr->p, "Choose your keys", pr->screen,
+	            sizeof pr->screen)) {
+		goto done;
+	}
+	pty_send(&pr->p, "\r", 1);
+	if (!product_wait(&pr->p, "Choose your theme", pr->screen,
+	            sizeof pr->screen)) {
+		goto done;
+	}
+	pty_send(&pr->p, "\r", 1);
+	if (!gate_check(g, "new_config_asks",
+	            product_wait(&pr->p, prompt, pr->screen, sizeof pr->screen),
+	            "update prompt after setup")) {
+		goto done;
+	}
+	pty_send(&pr->p, "\x1b", 1);
+	if (!product_wait(&pr->p, "doc.txt", pr->screen, sizeof pr->screen) ||
+	        !gate_quit(g)) {
+		goto done;
+	}
+	pr->started = theme_start(pr, &pr->p, g->browse, false, L"en");
+	ok = pr->started &&
+	        product_wait(
+	                &pr->p, "doc.txt", pr->screen, sizeof pr->screen) &&
+	        gate_check(g, "second_start_no_prompt",
+	                !strstr(pr->screen, prompt), "no update prompt") &&
+	        gate_quit(g);
+done:
+	return gate_first_run_end(g, e, ok, fails);
+}
+
 /* A new profile: the program makes the folders, a second start finds them as
  * they were, and Open works both times. */
 static bool gate_first_run_fresh(Ev *e)
@@ -1893,6 +1956,7 @@ static int scn_first_run(Ev *e)
 	/* what Open says when it cannot work */
 	static const char refusal[] = GATE_OPEN_REFUSED;
 
+	good = gate_first_run_updates(e) && good;
 	good = gate_first_run_fresh(e) && good;
 	good = gate_first_run_legacy(e) && good;
 	good = gate_first_run_both(e) && good;

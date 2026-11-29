@@ -1153,14 +1153,6 @@ static bool product_setup(Product *pr)
 	        SetEnvironmentVariableW(L"LOCALAPPDATA", pr->saved_local) &&
 	        SetEnvironmentVariableW(L"APPDATA", pr->saved_roaming));
 	PRODUCT_REQUIRE(pr->started);
-	/* The first normal session now requires an explicit network choice.
-	 * Exercise the real opt-out; do not bypass consent in the product. */
-	ok = product_wait(&pr->p, "Check for updates automatically?",
-	        pr->screen, sizeof pr->screen);
-	ev_check(pr->e, "updates_consent_present", 0, "permission prompt",
-	        ok ? "observed" : "missing", ok);
-	PRODUCT_REQUIRE(ok);
-	pty_send(&pr->p, "\x1b", 1);
 	ok = product_wait(&pr->p, "doc.txt", pr->screen, sizeof pr->screen);
 	if (ok) {
 		product_idle_measure(pr, now_ms() - started);
@@ -1170,17 +1162,13 @@ static bool product_setup(Product *pr)
 	if (!ok) {
 		return false;
 	}
-	product_snapshot(pr, "updates_opt_out");
-	bool saved = read_small(pr->config, pr->output, sizeof pr->output) &&
-	        strstr(pr->output, "consent_recorded = true") &&
-	        !strstr(pr->output, "enabled = true");
-	ev_check(pr->e, "updates_opt_out_persisted", 0,
-	        "consent saved, automatic checks disabled",
-	        saved ? "observed" : "missing", saved);
-	if (!saved) {
-		return false;
-	}
-	return true;
+	ok = !strstr(pr->screen, "Check for updates automatically?") &&
+	        read_small(pr->config, pr->output, sizeof pr->output) &&
+	        !strstr(pr->output, "consent_recorded");
+	ev_check(pr->e, "existing_config_skips_updates_consent", 0,
+	        "listing with no update consent recorded",
+	        ok ? "observed" : "missing", ok);
+	return ok;
 }
 
 /* Text preview: sanitized, line-numbered, scrolled to both ends inside the pane. */
@@ -2661,6 +2649,8 @@ static bool product_themes(Product *pr)
 	                strstr(text, "[appearance]") &&
 	                strstr(text, "theme = heart") &&
 	                strstr(text, "onboarding_completed = true") &&
+	                strstr(text, "consent_recorded = true") &&
+	                !strstr(text, "enabled = true") &&
 	                strstr(text, "schema_version = 1"));
 	/* Answering the consent rewrote the file, which keeps the previous
 	 * version as "<file>~". The product never replaces that backup, so move
@@ -2723,6 +2713,8 @@ static bool product_themes(Product *pr)
 	}
 	THEME_CHECK("second_start_no_theme_screen", "absent",
 	        NULL == strstr(pr->screen, "Choose your theme"));
+	THEME_CHECK("second_start_no_updates_consent", "absent",
+	        NULL == strstr(pr->screen, "Check for updates automatically?"));
 	THEME_CHECK("second_start_uses_the_saved_theme", "48;2;248;250;252",
 	        raw_has(&p, "48;2;248;250;252") &&
 	                !raw_has(&p, "48;2;15;23;42"));

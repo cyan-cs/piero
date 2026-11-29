@@ -1198,7 +1198,7 @@ static void configure_app(Loop *lp)
 	wf_app_set_settings(&lp->app, lp->config,
 	        (WfSettingsPort){
 	                lp, settings_save, settings_apply, settings_reload});
-	if (lp->first_run) {
+	if (lp->show_setup) {
 		wf_app_setup_begin(&lp->app, true);
 	}
 }
@@ -1313,6 +1313,7 @@ static int run(const wchar_t *start,
         WfConfig *config,
         const wchar_t *config_path,
         bool first_run,
+        bool setup_requested,
         const wchar_t *last_dir,
         WfDiagnostics *diagnostics,
         const wchar_t *launch_directory,
@@ -1327,11 +1328,12 @@ static int run(const wchar_t *start,
 	memset(&lp, 0, sizeof lp);
 	lp.config = config;
 	lp.config_path = config_path;
-	lp.first_run = first_run;
 	if (config_path &&
 	        WF_OK != wf_config_file_open(&lp.cfgfile, config_path)) {
 		lp.config_path = NULL; /* settings then cannot be saved */
 	}
+	lp.first_run = first_run && lp.config_path && !lp.cfgfile.stamp.valid;
+	lp.show_setup = first_run || setup_requested;
 	lp.diagnostics = diagnostics;
 	lp.launch_directory = launch_directory;
 	lp.launch_enabled = launch_enabled;
@@ -1832,9 +1834,6 @@ static bool first_run_wanted(const Startup *su)
 {
 	DWORD error;
 
-	if (su->cli.setup) {
-		return true;
-	}
 	if (!su->config_path) {
 		return false;
 	}
@@ -1845,8 +1844,9 @@ static bool first_run_wanted(const Startup *su)
 	if (ERROR_FILE_NOT_FOUND != error && ERROR_PATH_NOT_FOUND != error) {
 		return false;
 	}
-	return console_in_use(STD_INPUT_HANDLE, L"CONIN$") &&
-	        console_in_use(STD_OUTPUT_HANDLE, L"CONOUT$");
+	return su->cli.setup ||
+	        (console_in_use(STD_INPUT_HANDLE, L"CONIN$") &&
+	                console_in_use(STD_OUTPUT_HANDLE, L"CONOUT$"));
 }
 
 int wmain(int argc, wchar_t **argv)
@@ -1889,8 +1889,9 @@ int wmain(int argc, wchar_t **argv)
 		wf_set_ambiguous_width(su.config.ambiguous_width);
 		warn_unsupported_settings(&su.config);
 		result = run(su.start, &su.config, su.config_path,
-		        first_run_wanted(&su), su.last, su.diagnostics,
-		        launch_directory(&su), launch_enabled(&su),
+		        first_run_wanted(&su), 0 != su.cli.setup, su.last,
+		        su.diagnostics, launch_directory(&su),
+		        launch_enabled(&su),
 		        INVALID_HANDLE_VALUE != su.state_pin ? su.state : NULL,
 		        0 != su.cli.continue_session);
 	}

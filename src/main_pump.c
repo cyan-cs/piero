@@ -751,7 +751,9 @@ int wf_main_run_loop(Loop *lp)
 		uint32_t timeout;
 		WfEvent ev[EVENTS_PER_TICK + 64];
 		bool dirty = lp->graphics_retry;
-		if (lp->app.mode == &WF_MODE_NORMAL &&
+		if (lp->first_run && lp->cfgfile.stamp.valid &&
+		        !lp->cfgfile.unverified_error &&
+		        lp->app.mode == &WF_MODE_NORMAL &&
 		        !lp->app.update_prompted &&
 		        !lp->config->update_consent &&
 		        !lp->config->updates_blocked) {

@@ -2,7 +2,9 @@
 
 # Updates
 
-The first normal session asks whether stable-release checks may contact GitHub.
+After saving the initial setup for a new configuration, piero asks whether
+stable-release checks may contact GitHub. With an existing configuration,
+this choice is available in Settings > Updates.
 The default is Not now. The choice is saved through the normal configuration
 writer; automatic checking starts only after successful persistence. A missing,
 malformed or future configuration never grants automatic network permission.
