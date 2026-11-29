@@ -20,6 +20,8 @@ CIで失敗した場合は、修正を同じ未公開バージョンのままpus
 必須CIジョブの成功と、WindowsのCTestレポートによる全登録テストの照合が必要です。
 パッケージジョブは、`ci-host-optional`付きテストのRunner前提条件によるスキップを許容し、同じ配布ペイロードから
 `piero-windows-x64.zip`と`piero-Setup-x64.exe`をビルド・検証します。
+必須の`Windows installer regression`ジョブは専用ランナーで`1.0.0`と`1.0.0-rc.1`のインストーラーを生成します。
+両ジョブはInno Setup 6.7.1を使い、製品バージョンの末尾のASCII空白を除去してバージョン文字列全体を検証します。
 候補の実ファイルを使い、使い捨てVMで
 インストール・アンインストール・PATHの挙動を[手動検証](manual-verification-procedures.md)します。
 適用される公開条件をすべて確認したら、パッケージジョブが表示した

@@ -1,0 +1,20 @@
+name: Set up verified Inno Setup
+description: Install Inno Setup 6.7.1 on a disposable Windows runner
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      run: |
+        $installer = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.1.exe'
+        $directory = Join-Path $env:RUNNER_TEMP 'piero-inno-6.7.1'
+        Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_1/innosetup-6.7.1.exe' -OutFile $installer
+        $expected = '4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0'
+        if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $expected) {
+          throw 'Unexpected Inno Setup 6.7.1 download hash'
+        }
+        $arguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER /NOICONS /DIR="{0}"' -f $directory
+        $process = Start-Process -FilePath $installer -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+        if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath (Join-Path $directory 'ISCC.exe') -PathType Leaf)) {
+          throw "Inno Setup 6.7.1 installation failed (exit=$($process.ExitCode))"
+        }
+        $directory >> $env:GITHUB_PATH

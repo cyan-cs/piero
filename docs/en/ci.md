@@ -22,6 +22,9 @@ All required CI jobs must pass, and Windows CTest reports must cover every
 registered test. The package job accepts hosted prerequisite skips marked
 `ci-host-optional` and builds and verifies
 `piero-windows-x64.zip` and `piero-Setup-x64.exe` from the same payload.
+The required `Windows installer regression` job runs on its own runner and
+builds installers for `1.0.0` and `1.0.0-rc.1`. Both jobs use Inno Setup 6.7.1
+and verify the full textual product version after removing trailing ASCII spaces.
 Verify install, uninstall, and PATH behavior in a disposable VM as part of the
 [manual checks](manual-verification-procedures.md) for those exact artifacts. Once
 all applicable release conditions are verified,

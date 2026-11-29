@@ -36,9 +36,18 @@ if ($Installer) {
   & $iscc "/DPackageDir=$payload" "/DPieroVersion=$Version" "/DOutputPath=$output" packaging/piero.iss
   if ($LASTEXITCODE) { throw 'Inno Setup compilation failed' }
   $setup = Get-Item -LiteralPath (Join-Path $output 'piero-Setup-x64.exe')
-  if ($setup.PSIsContainer -or !$setup.Length -or $setup.VersionInfo.ProductVersion -cne $Version) {
-    throw 'Installer output is missing, invalid, or has the wrong product version'
+  if ($setup.PSIsContainer -or $setup.Length -le 0) {
+    throw 'Installer output must be a non-empty file'
   }
+  $rawVersion = [string]$setup.VersionInfo.ProductVersion
+  # Inno Setup overwrites a fixed-width resource string and leaves ASCII padding.
+  $actualVersion = $rawVersion.TrimEnd([char]0x20)
+  $details = "expected='$Version' (length=$($Version.Length)); actual='$rawVersion' " +
+    "(length=$($rawVersion.Length), trailing spaces=$($rawVersion.Length - $actualVersion.Length))"
+  if (![string]::Equals($actualVersion, $Version, [StringComparison]::Ordinal)) {
+    throw "Installer ProductVersion mismatch: $details"
+  }
+  Write-Output "Installer ProductVersion verified: $details"
 } else {
   Write-Output 'Installer NOT BUILT (use -Installer with Inno Setup on PATH). ZIP is an unsigned local candidate, not a release.'
 }

@@ -12,6 +12,7 @@
 AppId={{B7B46C82-F7C6-49B5-83BB-CE2C9A6C902D}
 AppName=piero
 AppVersion={#PieroVersion}
+; Use the textual PE resource for the full SemVer, including prerelease identifiers.
 VersionInfoProductTextVersion={#PieroVersion}
 AppPublisher=cyan-cs
 AppPublisherURL=https://github.com/cyan-cs/piero

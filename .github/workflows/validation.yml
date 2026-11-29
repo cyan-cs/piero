@@ -129,9 +129,28 @@ jobs:
       - name: Check changed first-party C files
         shell: powershell
         run: python tools/ci_changes.py --format
+  installer:
+    name: Windows installer regression
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/setup-ci-inno
+      - name: Build and verify release and prerelease installers
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          foreach ($version in '1.0.0', '1.0.0-rc.1') {
+            ./tools/package_windows.ps1 -Toolchain msvc -Version $version -BuildDirectory "out/installer-build-$version" -OutputDirectory "out/installer-$version" -Installer
+          }
   release_package:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [documentation, windows_required, formatting]
+    needs: [documentation, windows_required, formatting, installer]
     runs-on: windows-2025
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
@@ -148,6 +167,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python tools/release_windows.py plan
+      - if: steps.plan.outputs.version != ''
+        uses: ./.github/actions/setup-ci-inno
       - id: package
         name: Build and verify the Windows ZIP and installer
         if: steps.plan.outputs.version != ''
@@ -156,9 +177,6 @@ jobs:
           PIERO_RELEASE_VERSION: ${{ steps.plan.outputs.version }}
           PYTHONUTF8: '1'
         run: |
-          if (!(Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
-            $env:PATH += ';' + (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6')
-          }
           ./tools/package_windows.ps1 -Toolchain msvc -Version $env:PIERO_RELEASE_VERSION -BuildDirectory out/release-build -OutputDirectory out/release -Installer
           python tools/check_package.py out/release/payload --installer-helper
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
