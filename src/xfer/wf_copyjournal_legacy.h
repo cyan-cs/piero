@@ -19,14 +19,13 @@
  *      id is the id of the OLD file
  *   V  verified: its content was read back
  *   D  discard: the set-aside old file is to be dropped (an intent only)
- *   G  gone: the file with this id no longer exists; resolves every EARLIER
- *      record with the same id.
+ *   G  gone: the journal marks the file with this id as resolved.
  *
  * complete_proven is true only when the records alone close everything they
  * opened: no malformed line, no unterminated last line, every C and every A
- * followed by a G with its id, every I followed by a C of the same path. A
- * "D" alone closes nothing (it states an intent, not a result). It says
- * nothing about the files themselves; the caller must not act on it.
+ * followed by a G with its id, every I followed by a C of the same path.
+ * Closures must pair unambiguously within one writer lifetime. A "D" alone
+ * closes nothing. This does not authorize touching any recorded path.
  */
 typedef struct
 {
@@ -36,12 +35,13 @@ typedef struct
 	size_t unresolved_created; /* C with no later G */
 	size_t unresolved_asides;  /* A with no later G */
 	size_t unresolved_intents; /* I with no later C of the same path */
-	bool unterminated_tail;    /* the last line has no newline */
+	size_t unmatched; /* terminal or advisory record without its opening */
+	bool unterminated_tail; /* the last line has no newline */
 	bool empty;
 	bool complete_proven;
 } WfLegacyJournalReport;
 
-/* False only for invalid arguments. Never fails on odd content. */
+/* False for invalid arguments or allocation failure. */
 bool wf_cj_legacy_analyze(
         const char *data, size_t n, WfLegacyJournalReport *out);
 

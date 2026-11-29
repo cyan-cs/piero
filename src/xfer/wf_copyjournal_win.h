@@ -55,7 +55,9 @@ typedef enum
 	WF_CJ_EMPTY,
 	WF_CJ_RECEIPTS,
 	WF_CJ_LEGACY,
-	WF_CJ_INVALID
+	WF_CJ_INVALID,
+	WF_CJ_UNAVAILABLE,
+	WF_CJ_LEGACY_COMPLETE
 } WfCopyJournalFormat;
 
 typedef struct
@@ -64,11 +66,16 @@ typedef struct
 	DWORD error;
 	uint64_t bytes;
 	size_t records; /* inventory entries, not proven recovery operations */
+	size_t legacy_unresolved; /* unmatched records in recognized legacy syntax */
 } WfCopyJournalInfo;
 
 /* Read-only, bounded inspection. Missing is success; legacy is readable but
  * not eligible for append. Invalid syntax, unsafe file type and IO fail closed.
  * No supplied path or File ID in a receipt is used as operation authority. */
 bool wf_cj_inspect(const wchar_t *path, WfCopyJournalInfo *out);
+
+/* Recheck a closed legacy inventory and archive it beside its original name.
+ * The archive is never replaced and paths recorded in the file are ignored. */
+bool wf_cj_archive_completed(const wchar_t *path, DWORD *error);
 
 #endif

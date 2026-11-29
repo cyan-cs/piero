@@ -7,6 +7,7 @@
 #include "../src/xfer/wf_copyjournal_win.h"
 #include "../tools/p0/p0_lab.h"
 #include "wf_test.h"
+#include "wf_test_crash.h"
 
 static bool write_bytes(const wchar_t *path, const char *bytes, DWORD size)
 {
@@ -36,12 +37,28 @@ static bool same_bytes(const wchar_t *path, const char *bytes, DWORD size)
 	return ok;
 }
 
+static bool no_source_after_archive(const wchar_t *path)
+{
+	DWORD error;
+	/* A second process has already published the backup. */
+	return !wf_cj_archive_completed(path, &error) &&
+	        error == ERROR_FILE_NOT_FOUND;
+}
+
 /* Every path is inside a newly manifested scratch area. Receipts may describe
  * that victim, but neither legacy nor current records may authorize mutation. */
-int main(void)
+int wmain(int argc, wchar_t **argv)
 {
+	if (argc == 4 && !wcscmp(argv[1], L"--archive-child")) {
+		DWORD error;
+		if (!wf_cj_archive_completed(argv[2], &error)) {
+			return 2;
+		}
+		wf_test_crash_boundary(argv[3]);
+		return 2;
+	}
 	P0Lab lab = {0};
-	wchar_t log[1024], victim[1024], link[1024];
+	wchar_t log[1024], victim[1024], link[1024], backup[1024];
 	char legacy[4096], utf8[3072], idtext[64];
 	FILE_ID_INFO id = {0};
 	WfCopyJournalInfo info;
@@ -62,6 +79,7 @@ int main(void)
 	CHECK(p0_lab_path(&lab, L"receipts.txt", log, 1024));
 	CHECK(p0_lab_path(&lab, L"victim.txt", victim, 1024));
 	CHECK(p0_lab_path(&lab, L"alias.txt", link, 1024));
+	CHECK(p0_lab_path(&lab, L"receipts.txt.legacy.bak", backup, 1024));
 	if (wf_test_failures) {
 		p0_lab_close(&lab, 1);
 		return 1;
@@ -94,6 +112,9 @@ int main(void)
 		DWORD size = (DWORD)strlen(records[i]);
 		CHECK(write_bytes(log, records[i], size));
 		CHECK(wf_cj_inspect(log, &info) == valid[i]);
+		if (!valid[i]) {
+			CHECK(info.format == WF_CJ_INVALID);
+		}
 		CHECK(same_bytes(log, records[i], size));
 		CHECK(same_bytes(victim, "PRESERVE", 8));
 		WfCopyJournal *journal = wf_cj_open(log);
@@ -119,7 +140,8 @@ int main(void)
 	/* A second name for the log is rejected without changing either name. */
 	CHECK(CreateHardLinkW(link, log, NULL));
 	CHECK(!wf_cj_inspect(log, &info));
-	CHECK(info.error == ERROR_ACCESS_DENIED);
+	CHECK(info.format == WF_CJ_UNAVAILABLE &&
+	        info.error == ERROR_ACCESS_DENIED);
 	journal = wf_cj_open(log);
 	CHECK(journal == NULL);
 	wf_cj_close(journal);
@@ -143,6 +165,59 @@ int main(void)
 		CHECK(!wf_cj_inspect(log, &info));
 		CHECK(info.error == ERROR_FILE_TOO_LARGE);
 	}
+	CHECK(same_bytes(victim, "PRESERVE", 8));
+	DWORD error;
+	CHECK(!wf_cj_archive_completed(log, &error));
+	int bytes = snprintf(legacy, sizeof legacy,
+	        "I 100 1 - %s\nC 100 1 %s %s\nG 101 1 %s -\n", utf8, idtext,
+	        utf8, idtext);
+	CHECK(bytes > 0 && write_bytes(log, legacy, (DWORD)bytes));
+	CHECK(wf_cj_inspect(log, &info) && info.format == WF_CJ_LEGACY &&
+	        info.legacy_unresolved != 0);
+	CHECK(!wf_cj_archive_completed(log, &error) &&
+	        error == ERROR_BAD_FORMAT);
+	CHECK(same_bytes(log, legacy, (DWORD)bytes));
+	bytes = snprintf(legacy, sizeof legacy,
+	        "I 100 1 - %s\nC 100 1 %s %s\nG 100 1 %s -\n", utf8, idtext,
+	        utf8, idtext);
+	CHECK(bytes > 0 && write_bytes(log, legacy, (DWORD)bytes));
+	CHECK(wf_cj_inspect(log, &info) &&
+	        info.format == WF_CJ_LEGACY_COMPLETE);
+	/* A live writer prevents a rename, including between proof and archival. */
+	HANDLE writer = CreateFileW(log, GENERIC_WRITE,
+	        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0,
+	        NULL);
+	CHECK(writer != INVALID_HANDLE_VALUE);
+	if (writer != INVALID_HANDLE_VALUE) {
+		CHECK(!wf_cj_archive_completed(log, &error) &&
+		        error == ERROR_SHARING_VIOLATION);
+		CloseHandle(writer);
+	}
+	wchar_t exe[1024], command[2400], event[96];
+	DWORD exe_n = GetModuleFileNameW(NULL, exe, 1024);
+	CHECK(exe_n != 0 && exe_n < 1024);
+	if (exe_n != 0 && exe_n < 1024) {
+		swprintf(event, 96, L"Local\\piero-archive-crash-%lu",
+		        GetCurrentProcessId());
+		swprintf(command, 2400,
+		        L"\"%ls\" --archive-child \"%ls\" \"%ls\"", exe, log,
+		        event);
+		CHECK(wf_test_crash_run(
+		        exe, command, event, no_source_after_archive, log));
+	}
+	CHECK(same_bytes(backup, legacy, (DWORD)bytes));
+	/* A restart after the atomic rename can open a fresh current inventory. */
+	CHECK(wf_cj_inspect(log, &info) && info.format == WF_CJ_MISSING);
+	journal = wf_cj_open(log);
+	CHECK(journal != NULL);
+	wf_cj_close(journal);
+	CHECK(wf_cj_inspect(log, &info) && info.format == WF_CJ_RECEIPTS);
+	CHECK(!wf_cj_archive_completed(log, &error) &&
+	        error == ERROR_BAD_FORMAT);
+	CHECK(write_bytes(log, legacy, (DWORD)bytes));
+	CHECK(!wf_cj_archive_completed(log, &error));
+	CHECK(same_bytes(log, legacy, (DWORD)bytes));
+	CHECK(same_bytes(backup, legacy, (DWORD)bytes));
 	CHECK(same_bytes(victim, "PRESERVE", 8));
 	CHECK(0 == p0_lab_close(&lab, 1));
 	return TEST_RESULT();

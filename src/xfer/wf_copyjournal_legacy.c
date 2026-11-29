@@ -10,6 +10,8 @@ typedef struct
 {
 	char kind;
 	char id[ID_MAX + 1];
+	const char *writer;
+	size_t writer_n;
 	const char *path; /* into the caller's data; not terminated */
 	size_t path_n;
 } Record;
@@ -51,6 +53,7 @@ static bool parse_line(const char *line, size_t len, Record *r)
 	}
 	r->kind = line[0];
 	p += 2;
+	r->writer = p;
 	if (!token(&p, end, &t, &n) || n > 10) { /* pid, decimal */
 		return false;
 	}
@@ -67,6 +70,7 @@ static bool parse_line(const char *line, size_t len, Record *r)
 			return false;
 		}
 	}
+	r->writer_n = (size_t)(p - r->writer);
 	if (!token(&p, end, &t, &n) || n > ID_MAX) { /* id or "-" */
 		return false;
 	}
@@ -101,11 +105,25 @@ typedef int (*RecOrder)(const Record *a, const Record *b);
 
 static int id_order(const Record *a, const Record *b)
 {
+	if (a->writer_n != b->writer_n) {
+		return a->writer_n < b->writer_n ? -1 : 1;
+	}
+	int writer = memcmp(a->writer, b->writer, a->writer_n);
+	if (writer) {
+		return writer;
+	}
 	return strcmp(a->id, b->id);
 }
 
 static int path_order(const Record *a, const Record *b)
 {
+	if (a->writer_n != b->writer_n) {
+		return a->writer_n < b->writer_n ? -1 : 1;
+	}
+	int writer = memcmp(a->writer, b->writer, a->writer_n);
+	if (writer) {
+		return writer;
+	}
 	if (a->path_n != b->path_n) {
 		return a->path_n < b->path_n ? -1 : 1;
 	}
@@ -129,69 +147,78 @@ static int ref_by_path(const void *a, const void *b)
 	return ref_cmp(a, b, path_order);
 }
 
-/* Whether v (sorted by `order`, then position) holds a record equal to `key`
- * that comes after position `from`: the last of the equal ones decides. */
-static bool later_match(
-        const Ref *v, size_t n, const Record *key, size_t from, RecOrder order)
+static void unresolved(const Record *r, WfLegacyJournalReport *out)
 {
-	size_t lo = 0, hi = n; /* the first entry greater than key */
-
-	while (lo < hi) {
-		size_t mid = lo + (hi - lo) / 2;
-
-		if (order(v[mid].r, key) <= 0) {
-			lo = mid + 1;
-		} else {
-			hi = mid;
-		}
+	switch (r->kind) {
+	case 'I': out->unresolved_intents++; break;
+	case 'C': out->unresolved_created++; break;
+	case 'A': out->unresolved_asides++; break;
 	}
-	return lo && 0 == order(v[lo - 1].r, key) && v[lo - 1].at > from;
 }
 
-/* Counts the created and set-aside records that no later "gone" record with
- * the same id closes, and the intents that no later "created" record for the
- * same path closes. One sort of the closing records and a search for each
- * opening one: a journal of any length costs n log n. false: out of memory. */
+/* Each terminal record can close one earlier opening from the same writer.
+ * A duplicate opening or a terminal record without a matching opening may
+ * indicate an incomplete history. Neither licenses automatic archival. */
+static void close_order(const Ref *refs,
+        size_t n,
+        RecOrder order,
+        bool by_path,
+        WfLegacyJournalReport *out)
+{
+	const Record *pending = NULL, *prev = NULL;
+
+	for (size_t i = 0; i < n; i++) {
+		const Record *r = refs[i].r;
+		if (pending && order(prev, r) != 0) {
+			unresolved(pending, out);
+			pending = NULL;
+		}
+		if (by_path ? r->kind == 'I' : strchr("CA", r->kind) != NULL) {
+			if (pending) {
+				unresolved(pending, out);
+			}
+			pending = r;
+		} else if (by_path || r->kind == 'G') {
+			if (!by_path && !pending) {
+				out->unmatched++;
+			}
+			pending = NULL;
+		} else if (!pending ||
+		        (r->kind == 'D' && pending->kind != 'A')) {
+			out->unmatched++;
+		}
+		prev = r;
+	}
+	if (pending) {
+		unresolved(pending, out);
+	}
+}
+
 static bool close_scan(
         const Record *rec, size_t count, WfLegacyJournalReport *out)
 {
-	Ref *gone, *made;
-	size_t n_gone = 0, n_made = 0;
+	Ref *refs = wf_malloc_array(count ? count : 1, sizeof *refs);
+	size_t n = 0;
 
-	gone = wf_malloc_array(count ? count : 1, sizeof *gone);
-	made = wf_malloc_array(count ? count : 1, sizeof *made);
-	if (!gone || !made) {
-		free(gone);
-		free(made);
+	if (!refs) {
 		return false;
 	}
 	for (size_t i = 0; i < count; i++) {
-		Ref r = {&rec[i], i};
-
-		if ('G' == rec[i].kind) {
-			gone[n_gone++] = r;
-		} else if ('C' == rec[i].kind) {
-			made[n_made++] = r;
+		if (rec[i].kind != 'I') {
+			refs[n++] = (Ref){&rec[i], i};
 		}
 	}
-	qsort(gone, n_gone, sizeof *gone, ref_by_id);
-	qsort(made, n_made, sizeof *made, ref_by_path);
+	qsort(refs, n, sizeof *refs, ref_by_id);
+	close_order(refs, n, id_order, false, out);
+	n = 0;
 	for (size_t i = 0; i < count; i++) {
-		if ('C' == rec[i].kind || 'A' == rec[i].kind) {
-			if (!later_match(gone, n_gone, &rec[i], i, id_order)) {
-				if ('C' == rec[i].kind) {
-					out->unresolved_created++;
-				} else {
-					out->unresolved_asides++;
-				}
-			}
-		} else if ('I' == rec[i].kind &&
-		        !later_match(made, n_made, &rec[i], i, path_order)) {
-			out->unresolved_intents++;
+		if (strchr("IC", rec[i].kind)) {
+			refs[n++] = (Ref){&rec[i], i};
 		}
 	}
-	free(gone);
-	free(made);
+	qsort(refs, n, sizeof *refs, ref_by_path);
+	close_order(refs, n, path_order, true, out);
+	free(refs);
 	return true;
 }
 
@@ -256,7 +283,8 @@ bool wf_cj_legacy_analyze(
 	}
 	free(rec);
 	out->complete_proven = !out->empty && !out->malformed &&
-	        !out->unterminated_tail && !out->unresolved_created &&
-	        !out->unresolved_asides && !out->unresolved_intents;
+	        !out->unterminated_tail && !out->unmatched &&
+	        !out->unresolved_created && !out->unresolved_asides &&
+	        !out->unresolved_intents;
 	return true;
 }

@@ -278,7 +278,7 @@ wf_product_warnings(wfcore wfdecode wflaunch piero wfintegrity wfstorage wfcopy 
 
 # Receipts for what a writer moved aside or created, inventoried for manual
 # recovery at the next start. Shared by the copy engine and the editor's save.
-add_library(wfjournal STATIC src/xfer/wf_copyjournal_win.c)
+add_library(wfjournal STATIC src/xfer/wf_copyjournal_win.c src/xfer/wf_copyjournal_legacy.c)
 target_include_directories(wfjournal PUBLIC src)
 target_link_libraries(wfjournal PUBLIC wfcore wfstorage)
 wf_product_warnings(wfjournal)

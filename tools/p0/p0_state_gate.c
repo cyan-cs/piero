@@ -1204,6 +1204,51 @@ skipped:
 	return ok;
 }
 
+static bool gate_closed_copy_history(
+        Ev *e, const char *tag, const wchar_t *folder, bool inactive)
+{
+	static const char closed[] =
+	        "I 100 1 - C:\\fixture\\copy.tmp\n"
+	        "C 100 1 0000000000000001:00000000000000000000000000000001 "
+	        "C:\\fixture\\copy.tmp\n"
+	        "G 100 1 0000000000000001:00000000000000000000000000000001 -\n";
+	Gate *g;
+	wchar_t rel[160], path[1100], retained[1100];
+	char text[4096];
+	bool ok = false;
+	int fails = e->fails;
+
+	if (!gate_wanted(tag)) {
+		return true;
+	}
+	g = calloc(1, sizeof *g);
+	if (!g) {
+		return false;
+	}
+	swprintf(rel, 160, L"%ls\\copy-journal.txt", folder);
+	if (gate_open(g, e, tag) && gate_mkdir(g, folder) &&
+	        (!inactive || gate_mkdir(g, L"piero")) &&
+	        gate_path(g, rel, path) && gate_write(path, closed) &&
+	        gate_session(g, false, inactive, NULL)) {
+		swprintf(rel, 160, L"%ls\\copy-journal.txt%ls", folder,
+		        inactive ? L"" : L".legacy.bak");
+		ok = gate_path(g, rel, retained) &&
+		        read_text_file(retained, text, sizeof text) &&
+		        !strcmp(text, closed);
+		if (ok && !inactive) {
+			ok = read_text_file(path, text, sizeof text) &&
+			        !strncmp(text, "PIERO-COPY-RECEIPTS 2\n", 22);
+		}
+	}
+	ev_check(e, tag, 0,
+	        "original history preserved and active writer usable",
+	        ok ? "yes" : "NO", ok);
+	ok = ok && e->fails == fails;
+	gate_close(g, !ok);
+	free(g);
+	return ok;
+}
+
 static int scn_state_gate(Ev *e)
 {
 	/* A and B: the older folder holds something the program must not step over */
@@ -1238,6 +1283,15 @@ static int scn_state_gate(Ev *e)
 	for (i = 0; i < sizeof open / sizeof open[0]; i++) {
 		good = gate_case(e, &open[i]) && good;
 	}
+	good = gate_closed_copy_history(
+	               e, "closed_history_piero", L"piero", false) &&
+	        good;
+	good = gate_closed_copy_history(
+	               e, "closed_history_wfile", L"wfile", false) &&
+	        good;
+	good = gate_closed_copy_history(
+	               e, "closed_history_both", L"wfile", true) &&
+	        good;
 	for (i = 0; i < sizeof blocked / sizeof blocked[0]; i++) {
 		good = gate_case(e, &blocked[i]) && good;
 	}

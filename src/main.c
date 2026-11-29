@@ -1,5 +1,6 @@
 #include "main_loop.h"
 #include "wf_syntax_pin.h"
+#include "recovery/wf_old_state.h"
 static bool language_arg(const wchar_t *text, int *setting);
 
 static void start_image_service(Loop *lp, const WfConfig *config);
@@ -134,8 +135,7 @@ static void start_copy(Loop *lp)
 	if (WF_OK !=
 	                wf_startup_state_path(
 	                        L"LOCALAPPDATA", L"", &dir, &kind, &error) ||
-	        wf_startup_state_path(L"LOCALAPPDATA", L"copy-journal.txt",
-	                &journal, NULL, &error) != WF_OK) {
+	        wf_path_join(dir, L"copy-journal.txt", &journal) != WF_OK) {
 		fputs("piero: copying unavailable (no local state folder)\n",
 		        stderr);
 		wf_efile_set_journal_unavailable(WF_EFJ_NO_STATE, error);
@@ -167,9 +167,12 @@ static void start_copy(Loop *lp)
 	}
 	if (!wf_cj_inspect(journal, &lp->copy_recovery) ||
 	        lp->copy_recovery.format == WF_CJ_LEGACY) {
-		fputs("piero: copying/replacing saves unavailable: receipt "
-		      "inventory requires manual review\n",
-		        stderr);
+		fprintf(stderr,
+		        "piero: copying/replacing saves unavailable: receipt "
+		        "inventory requires review (Win32=%lu, "
+		        "unmatched legacy records=%zu)\n",
+		        lp->copy_recovery.error,
+		        lp->copy_recovery.legacy_unresolved);
 		/* an old or damaged record is kept as it is: a gate, not a failure */
 		wf_efile_set_journal_unavailable(
 		        lp->copy_recovery.format == WF_CJ_LEGACY ||
@@ -181,6 +184,38 @@ static void start_copy(Loop *lp)
 		lp->copy_off_set = true;
 		lp->copy_off = MSG_COPY_SAFETY_BLOCKED;
 		goto done;
+	}
+	if (lp->copy_recovery.format == WF_CJ_LEGACY_COMPLETE) {
+		WfStateReport report = {0};
+		wchar_t *store = NULL;
+		if (wf_path_join(dir, L"journal", &store) == WF_OK) {
+			wf_state_look_store(&report, store);
+		} else {
+			report.store_unknown = true;
+		}
+		free(store);
+		if (!wf_state_report_blocks(&report)) {
+			if (wf_cj_archive_completed(journal, &error)) {
+				fputs("piero: closed copy history archived "
+				      "beside "
+				      "copy-journal.txt with suffix "
+				      ".legacy.bak\n",
+				        stderr);
+			}
+			(void)wf_cj_inspect(journal, &lp->copy_recovery);
+		}
+		if (lp->copy_recovery.format != WF_CJ_MISSING &&
+		        lp->copy_recovery.format != WF_CJ_EMPTY &&
+		        lp->copy_recovery.format != WF_CJ_RECEIPTS) {
+			fprintf(stderr,
+			        "piero: closed copy history could not be "
+			        "archived safely (Win32=%lu)\n",
+			        error ? error : report.error);
+			wf_efile_set_journal_unavailable(WF_EFJ_FORMAT, 0);
+			lp->copy_off_set = true;
+			lp->copy_off = MSG_COPY_SAFETY_BLOCKED;
+			goto done;
+		}
 	}
 	if (lp->copy_recovery.records) {
 		fputs("piero: copy receipts retained; crash recovery is "

@@ -1,4 +1,5 @@
 #include "wf_copyjournal_win.h"
+#include "wf_copyjournal_legacy.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -150,6 +151,71 @@ static bool receipt_valid(const char *s, size_t n)
 	               CP_UTF8, MB_ERR_INVALID_CHARS, s, (int)n, NULL, 0) != 0;
 }
 
+/* Only the known headerless receipt syntax is eligible for archival. */
+static bool inspect_legacy(HANDLE file, WfCopyJournalInfo *out)
+{
+	LARGE_INTEGER zero = {0};
+	DWORD bytes = (DWORD)out->bytes, got = 0;
+	char *data = malloc(bytes);
+	bool ok = true;
+
+	if (!data) {
+		SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+		return false;
+	}
+	if (!SetFilePointerEx(file, zero, NULL, FILE_BEGIN) ||
+	        !ReadFile(file, data, bytes, &got, NULL)) {
+		ok = false;
+	} else if (got != bytes) {
+		SetLastError(ERROR_READ_FAULT);
+		ok = false;
+	} else {
+		const char *p = data, *end = data + bytes;
+		while (p < end) {
+			const char *nl = memchr(p, '\n', (size_t)(end - p));
+			if (!nl) {
+				break;
+			}
+			size_t len = (size_t)(nl - p);
+			if (len && p[len - 1] == '\r') {
+				len--;
+			}
+			if (!len || len > LINE_MAX_BYTES) {
+				break;
+			}
+			size_t i = 0;
+			while (i < len && (unsigned char)p[i] >= 32 &&
+			        (unsigned char)p[i] != 127) {
+				i++;
+			}
+			if (i != len || !receipt_valid(p, len)) {
+				break;
+			}
+			p = nl + 1;
+		}
+		if (p == end) {
+			WfLegacyJournalReport report;
+			if (!wf_cj_legacy_analyze(data, bytes, &report)) {
+				SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+				ok = false;
+			} else {
+				out->records = report.lines;
+				out->legacy_unresolved = report.unmatched +
+				        report.unresolved_asides +
+				        report.unresolved_created +
+				        report.unresolved_intents;
+				if (report.complete_proven) {
+					out->format = WF_CJ_LEGACY_COMPLETE;
+				}
+			}
+		}
+	}
+	DWORD error = ok ? 0 : GetLastError();
+	free(data);
+	SetLastError(error);
+	return ok;
+}
+
 /* The lock is held by the caller. No paths in the contents are opened. */
 static bool inspect_handle(HANDLE file, WfCopyJournalInfo *out)
 {
@@ -172,7 +238,7 @@ static bool inspect_handle(HANDLE file, WfCopyJournalInfo *out)
 	if (got != sizeof header ||
 	        memcmp(header, receipt_header, sizeof header)) {
 		out->format = WF_CJ_LEGACY;
-		return true;
+		return inspect_legacy(file, out);
 	}
 	out->format = WF_CJ_RECEIPTS;
 	uint64_t consumed = got;
@@ -223,7 +289,7 @@ bool wf_cj_inspect(const wchar_t *path, WfCopyJournalInfo *out)
 		out = &local;
 	}
 	memset(out, 0, sizeof *out);
-	out->format = WF_CJ_INVALID;
+	out->format = WF_CJ_UNAVAILABLE;
 	if (!path || wf_path_to_extended(path, &extended) != WF_OK) {
 		out->error = ERROR_INVALID_NAME;
 		return false;
@@ -248,7 +314,86 @@ bool wf_cj_inspect(const wchar_t *path, WfCopyJournalInfo *out)
 		ok = false;
 	}
 	CloseHandle(file);
+	if (!ok && error != ERROR_BAD_FORMAT) {
+		out->format = WF_CJ_UNAVAILABLE;
+	}
 	out->error = error;
+	return ok;
+}
+
+bool wf_cj_archive_completed(const wchar_t *path, DWORD *error)
+{
+	static const wchar_t suffix[] = L".legacy.bak";
+	wchar_t *extended = NULL, *leaf;
+	HANDLE parent = INVALID_HANDLE_VALUE, file = INVALID_HANDLE_VALUE;
+	FILE_RENAME_INFO *target = NULL;
+	FILE_ATTRIBUTE_TAG_INFO attrs;
+	WfCopyJournalInfo info = {0};
+	size_t n, tail, bytes;
+	bool ok = false;
+
+	*error = ERROR_INVALID_NAME;
+	if (!path || wf_path_to_extended(path, &extended) != WF_OK ||
+	        !(leaf = wcsrchr(extended, L'\\')) || !leaf[1]) {
+		goto done;
+	}
+	*leaf = L'\0';
+	parent = CreateFileW(extended, FILE_READ_ATTRIBUTES,
+	        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+	        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+	        NULL);
+	*leaf = L'\\';
+	if (parent == INVALID_HANDLE_VALUE ||
+	        !GetFileInformationByHandleEx(
+	                parent, FileAttributeTagInfo, &attrs, sizeof attrs)) {
+		goto os_error;
+	}
+	if (!(attrs.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+	        (attrs.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+		*error = ERROR_ACCESS_DENIED;
+		goto done;
+	}
+	/* No cooperating reader or writer can retain an incompatible handle.
+	 * The same handle proves the contents and performs the rename. */
+	file = CreateFileW(extended, GENERIC_READ | DELETE, FILE_SHARE_READ,
+	        NULL, OPEN_EXISTING,
+	        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, NULL);
+	if (file == INVALID_HANDLE_VALUE || !inspect_handle(file, &info)) {
+		goto os_error;
+	}
+	if (info.format != WF_CJ_LEGACY_COMPLETE) {
+		*error = ERROR_BAD_FORMAT;
+		goto done;
+	}
+	n = wcslen(extended);
+	tail = WF_ARRAY_LEN(suffix) - 1;
+	bytes = (n + tail) * sizeof(wchar_t);
+	target = calloc(1, sizeof *target + bytes);
+	if (!target) {
+		*error = ERROR_NOT_ENOUGH_MEMORY;
+		goto done;
+	}
+	target->FileNameLength = (DWORD)bytes;
+	memcpy(target->FileName, extended, n * sizeof(wchar_t));
+	memcpy(target->FileName + n, suffix, tail * sizeof(wchar_t));
+	if (!SetFileInformationByHandle(file, FileRenameInfo, target,
+	            (DWORD)(sizeof *target + bytes))) {
+		goto os_error;
+	}
+	ok = true;
+	*error = 0;
+	goto done;
+os_error:
+	*error = GetLastError();
+done:
+	if (file != INVALID_HANDLE_VALUE) {
+		CloseHandle(file);
+	}
+	if (parent != INVALID_HANDLE_VALUE) {
+		CloseHandle(parent);
+	}
+	free(target);
+	free(extended);
 	return ok;
 }
 

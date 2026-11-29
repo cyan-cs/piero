@@ -278,12 +278,20 @@ void wf_main_refresh_recovery(void *ctx)
 	if (wf_startup_state_path(L"LOCALAPPDATA", L"copy-journal.txt", &path,
 	            NULL, &error) != WF_OK ||
 	        !wf_cj_inspect(path, &inventory) ||
-	        inventory.format == WF_CJ_LEGACY) {
+	        inventory.format == WF_CJ_LEGACY ||
+	        inventory.format == WF_CJ_LEGACY_COMPLETE) {
 		lp->app.recovery.unknown = true;
-		lp->app.recovery.causes |= inventory.format == WF_CJ_LEGACY
+		lp->app.recovery.causes |=
+		        (inventory.format == WF_CJ_LEGACY ||
+		                inventory.format == WF_CJ_LEGACY_COMPLETE)
 		        ? WF_RECOVERY_NOTICE_LEGACY
 		        : WF_RECOVERY_NOTICE_COPY_INVALID;
 		lp->app.recovery.error = error ? error : inventory.error;
+		if (inventory.legacy_unresolved) {
+			lp->app.recovery.unresolved +=
+			        inventory.legacy_unresolved;
+			lp->app.recovery.causes |= WF_RECOVERY_NOTICE_PENDING;
+		}
 	}
 	free(path);
 	/* Read-only inspection never starts a disabled writer or resolves records. */

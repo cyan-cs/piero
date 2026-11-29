@@ -66,7 +66,15 @@ last edit survives a crash or power loss.
 Configuration normally lives under `%APPDATA%\piero`; local records, drafts and
 working files live under `%LOCALAPPDATA%\piero`. When only the older `wfile` folder
 exists, it remains in use. When both exist, piero uses `piero` and checks `wfile`
-for unresolved records. It does not migrate or remove the older folder.
+for unresolved records. The older folder stays in place.
+
+At startup, piero archives a headerless copy journal in the active folder only
+when every record pairs unambiguously and the local recovery store has no
+unresolved or unreadable records. The original bytes are preserved beside
+`copy-journal.txt` as `copy-journal.txt.legacy.bak`. The next writer initializes
+the current format. An existing archive, an active writer, an access error or
+an incomplete history leaves the records in place for review. With both folders
+present, a proven closed legacy journal in the inactive folder can stay there.
 
 Unknown, malformed or unresolved records can block copying and replacing saves.
 Inspect Settings > About and the startup diagnostics. Keep the records,

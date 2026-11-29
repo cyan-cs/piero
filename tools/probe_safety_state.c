@@ -18,9 +18,10 @@ int main(void)
 		return 1;
 	}
 	bool ok = wf_cj_inspect(path, &copy);
-	printf("copy_readable=%d format=%d bytes=%llu records=%zu error=%lu\n",
+	printf("copy_readable=%d format=%d bytes=%llu records=%zu "
+	       "legacy_unresolved=%zu error=%lu\n",
 	        (int)ok, (int)copy.format, (unsigned long long)copy.bytes,
-	        copy.records, copy.error);
+	        copy.records, copy.legacy_unresolved, copy.error);
 	free(path);
 	path = NULL;
 	WfRecoveryStore *store = NULL;

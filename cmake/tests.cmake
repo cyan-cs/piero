@@ -719,7 +719,7 @@ set_tests_properties(copyengine_mid_copy_crash copyengine_overwrite_crash PROPER
 # Injected failures during a copy.
 add_executable(test_copyengine_faults tests/test_copyengine_faults.c src/xfer/wf_copyjournal_win.c
   src/xfer/wf_recycle_win.c src/xfer/wf_probe_win.c src/fs/wf_enum_win.c)
-target_link_libraries(test_copyengine_faults PRIVATE wfcore wfstorage wfverify wfintegrity p0_lab p0_common ole32 shell32 uuid bcrypt)
+target_link_libraries(test_copyengine_faults PRIVATE wfjournal wfcore wfstorage wfverify wfintegrity p0_lab p0_common ole32 shell32 uuid bcrypt)
 target_include_directories(test_copyengine_faults PRIVATE tests)
 add_test(NAME copyengine_faults COMMAND test_copyengine_faults)
 set_tests_properties(copyengine_faults PROPERTIES TIMEOUT 120)
