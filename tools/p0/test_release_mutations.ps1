@@ -123,6 +123,8 @@ $mutants=@(
  @{name='copy_failed_api';file='src/xfer/wf_copy_source_win.c';test='tests/test_copy_source_win.c';old='if (!copied)';new='if (copied && 0)'},
  @{name='copy_snapshot_id';file='src/xfer/wf_copy_source_win.c';test='tests/test_copy_source_win.c';old='!wf_info_matches(&o->snapshot.id, &id) ||';new='0 ||'},
  # Exercise inventory-only recovery contracts.
+ @{name='copy_ignores_recovery_destination';file='src/xfer/wf_copyengine_win.c';test='tests/test_copyengine_faults.c';old='if (!r->stage && wf_cj_history_conflicts(';new='if (0 && !r->stage && wf_cj_history_conflicts('},
+ @{name='history_never_archives';file='src/xfer/wf_copyjournal_win.c';test='tests/test_copyjournal_inventory.c';old='if (archive(path, false, error)) {';new='if (0 && archive(path, false, error)) {'},
  @{name='journal_legacy_append';file='src/xfer/wf_copyjournal_win.c';test='tests/test_copyjournal_inventory.c';old='} else if (info.format != WF_CJ_EMPTY &&';new='} else if (0 && info.format != WF_CJ_EMPTY &&'},
  @{name='journal_hardlink_accepted';file='src/xfer/wf_copyjournal_win.c';test='tests/test_copyjournal_inventory.c';old='standard.NumberOfLinks != 1 ||';new='(standard.NumberOfLinks != 1 && 0) ||'},
  @{name='journal_partial_accepted';file='src/xfer/wf_copyjournal_win.c';test='tests/test_copyjournal_inventory.c';old='if (length) {';new='if (length && 0) {'},

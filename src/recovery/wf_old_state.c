@@ -113,13 +113,8 @@ void wf_state_look_drafts(WfStateReport *r, const wchar_t *dir)
 	}
 }
 
-bool wf_state_report_blocks(const WfStateReport *r)
-{
-	return r->unresolved || r->store_unknown || r->limit ||
-	        r->copy_legacy || r->copy_invalid;
-}
-
 bool wf_state_report_any(const WfStateReport *r)
 {
-	return wf_state_report_blocks(r) || r->receipts || r->drafts;
+	return r->unresolved || r->store_unknown || r->limit ||
+	        r->copy_legacy || r->copy_invalid || r->receipts || r->drafts;
 }

@@ -100,6 +100,7 @@ typedef enum
 	WF_SV_GONE,     /* deleted, or replaced by a different file */
 	WF_SV_EXISTS,   /* a new file's name is taken */
 	WF_SV_UNSAFE,   /* a replacement would lose something: see reason */
+	WF_SV_RECOVERY, /* choose a new name to avoid a recovery conflict */
 	WF_SV_ENCODE,   /* the text cannot be written in this encoding */
 	WF_SV_IO,       /* consult kept_temp/kept_original for partial swaps */
 	WF_SV_COMMITTED_UNVERIFIED /* bytes were committed; do not retry without reload */
@@ -141,24 +142,16 @@ void wf_efile_set_journal(const wchar_t *path);
 extern bool wf_efile_test_force_wsl;
 
 /*
- * Why there is no journal. A replacing save needs one, and "unavailable" is
- * not one fact: an old or damaged record that is kept for review is a gate
- * working as designed (the save is refused, nothing is wrong with the
- * system), while a state folder or a record that cannot be inspected is a
- * failure with its own Win32 error. The save reports each as what it is,
- * instead of one sentence with error 0. None of these unlocks anything.
+ * A product save needs a current journal; retain the cause if it is unavailable.
  *   WF_EFJ_UNKNOWN   no reason known (wf_efile_set_journal(NULL))
  *   WF_EFJ_NO_STATE  the local state folder could not be found or made
  *   WF_EFJ_INSPECT   the record could not be inspected (error is Win32's)
- *   WF_EFJ_FORMAT    the record is in an old or unknown format: kept as it
- *                    is, replacing saves stay locked
  */
 typedef enum
 {
 	WF_EFJ_UNKNOWN,
 	WF_EFJ_NO_STATE,
-	WF_EFJ_INSPECT,
-	WF_EFJ_FORMAT
+	WF_EFJ_INSPECT
 } WfEfileJournalGate;
 
 void wf_efile_set_journal_unavailable(WfEfileJournalGate why, DWORD error);

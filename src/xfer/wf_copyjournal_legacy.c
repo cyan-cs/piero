@@ -147,12 +147,18 @@ static int ref_by_path(const void *a, const void *b)
 	return ref_cmp(a, b, path_order);
 }
 
-static void unresolved(const Record *r, WfLegacyJournalReport *out)
+static void unresolved(const Record *r,
+        WfLegacyJournalReport *out,
+        WfLegacyPending pending,
+        void *ctx)
 {
 	switch (r->kind) {
 	case 'I': out->unresolved_intents++; break;
 	case 'C': out->unresolved_created++; break;
 	case 'A': out->unresolved_asides++; break;
+	}
+	if (pending) {
+		pending(ctx, r->kind, r->id, r->path, r->path_n);
 	}
 }
 
@@ -163,19 +169,21 @@ static void close_order(const Ref *refs,
         size_t n,
         RecOrder order,
         bool by_path,
-        WfLegacyJournalReport *out)
+        WfLegacyJournalReport *out,
+        WfLegacyPending visit,
+        void *ctx)
 {
 	const Record *pending = NULL, *prev = NULL;
 
 	for (size_t i = 0; i < n; i++) {
 		const Record *r = refs[i].r;
 		if (pending && order(prev, r) != 0) {
-			unresolved(pending, out);
+			unresolved(pending, out, visit, ctx);
 			pending = NULL;
 		}
 		if (by_path ? r->kind == 'I' : strchr("CA", r->kind) != NULL) {
 			if (pending) {
-				unresolved(pending, out);
+				unresolved(pending, out, visit, ctx);
 			}
 			pending = r;
 		} else if (by_path || r->kind == 'G') {
@@ -190,12 +198,15 @@ static void close_order(const Ref *refs,
 		prev = r;
 	}
 	if (pending) {
-		unresolved(pending, out);
+		unresolved(pending, out, visit, ctx);
 	}
 }
 
-static bool close_scan(
-        const Record *rec, size_t count, WfLegacyJournalReport *out)
+static bool close_scan(const Record *rec,
+        size_t count,
+        WfLegacyJournalReport *out,
+        WfLegacyPending visit,
+        void *ctx)
 {
 	Ref *refs = wf_malloc_array(count ? count : 1, sizeof *refs);
 	size_t n = 0;
@@ -209,7 +220,7 @@ static bool close_scan(
 		}
 	}
 	qsort(refs, n, sizeof *refs, ref_by_id);
-	close_order(refs, n, id_order, false, out);
+	close_order(refs, n, id_order, false, out, visit, ctx);
 	n = 0;
 	for (size_t i = 0; i < count; i++) {
 		if (strchr("IC", rec[i].kind)) {
@@ -217,13 +228,16 @@ static bool close_scan(
 		}
 	}
 	qsort(refs, n, sizeof *refs, ref_by_path);
-	close_order(refs, n, path_order, true, out);
+	close_order(refs, n, path_order, true, out, visit, ctx);
 	free(refs);
 	return true;
 }
 
-bool wf_cj_legacy_analyze(
-        const char *data, size_t n, WfLegacyJournalReport *out)
+bool wf_cj_legacy_pending(const char *data,
+        size_t n,
+        WfLegacyJournalReport *out,
+        WfLegacyPending visit,
+        void *ctx)
 {
 	Record *rec = NULL;
 	size_t count = 0, cap = 0, at = 0;
@@ -276,7 +290,7 @@ bool wf_cj_legacy_analyze(
 		}
 		at = next;
 	}
-	if (!close_scan(rec, count, out)) {
+	if (!close_scan(rec, count, out, visit, ctx)) {
 		free(rec);
 		memset(out, 0, sizeof *out);
 		return false;
@@ -287,4 +301,10 @@ bool wf_cj_legacy_analyze(
 	        !out->unresolved_created && !out->unresolved_asides &&
 	        !out->unresolved_intents;
 	return true;
+}
+
+bool wf_cj_legacy_analyze(
+        const char *data, size_t n, WfLegacyJournalReport *out)
+{
+	return wf_cj_legacy_pending(data, n, out, NULL, NULL);
 }

@@ -121,8 +121,7 @@ static WfCopyPort copy_port(Loop *lp)
 	return port;
 }
 
-/* Receipt text is an inventory, never recovery authority. Unknown or legacy
- * state must be reviewed before the copy/editor services append to it. */
+/* Open a current writer before exposing copy or replacing-save operations. */
 static void start_copy(Loop *lp)
 {
 	wchar_t *dir = NULL, *journal = NULL;
@@ -153,77 +152,12 @@ static void start_copy(Loop *lp)
 		lp->copy_off = MSG_COPY_OFF_STATE_FOLDER;
 		goto done;
 	}
-	if (WF_STATE_BOTH == kind && wf_main_old_state_blocks()) {
-		/* records may be waiting in the older folder: nothing that
-		 * replaces or removes a file is started until they are dealt
-		 * with (DR-DRAFT-017); the files themselves are not touched */
-		fputs("piero: copying/replacing saves unavailable: unresolved "
-		      "records in the older state folder\n",
-		        stderr);
-		wf_efile_set_journal_unavailable(WF_EFJ_FORMAT, 0);
+	if (!wf_cj_prepare(journal, &error)) {
+		wf_efile_set_journal_unavailable(WF_EFJ_INSPECT, error);
 		lp->copy_off_set = true;
-		lp->copy_off = MSG_COPY_SAFETY_BLOCKED;
-		goto done;
+		lp->copy_off = MSG_COPY_OFF_RECORD;
+		goto history;
 	}
-	if (!wf_cj_inspect(journal, &lp->copy_recovery) ||
-	        lp->copy_recovery.format == WF_CJ_LEGACY) {
-		fprintf(stderr,
-		        "piero: copying/replacing saves unavailable: receipt "
-		        "inventory requires review (Win32=%lu, "
-		        "unmatched legacy records=%zu)\n",
-		        lp->copy_recovery.error,
-		        lp->copy_recovery.legacy_unresolved);
-		/* an old or damaged record is kept as it is: a gate, not a failure */
-		wf_efile_set_journal_unavailable(
-		        lp->copy_recovery.format == WF_CJ_LEGACY ||
-		                        lp->copy_recovery.format ==
-		                                WF_CJ_INVALID
-		                ? WF_EFJ_FORMAT
-		                : WF_EFJ_INSPECT,
-		        lp->copy_recovery.error);
-		lp->copy_off_set = true;
-		lp->copy_off = MSG_COPY_SAFETY_BLOCKED;
-		goto done;
-	}
-	if (lp->copy_recovery.format == WF_CJ_LEGACY_COMPLETE) {
-		WfStateReport report = {0};
-		wchar_t *store = NULL;
-		if (wf_path_join(dir, L"journal", &store) == WF_OK) {
-			wf_state_look_store(&report, store);
-		} else {
-			report.store_unknown = true;
-		}
-		free(store);
-		if (!wf_state_report_blocks(&report)) {
-			if (wf_cj_archive_completed(journal, &error)) {
-				fputs("piero: closed copy history archived "
-				      "beside "
-				      "copy-journal.txt with suffix "
-				      ".legacy.bak\n",
-				        stderr);
-			}
-			(void)wf_cj_inspect(journal, &lp->copy_recovery);
-		}
-		if (lp->copy_recovery.format != WF_CJ_MISSING &&
-		        lp->copy_recovery.format != WF_CJ_EMPTY &&
-		        lp->copy_recovery.format != WF_CJ_RECEIPTS) {
-			fprintf(stderr,
-			        "piero: closed copy history could not be "
-			        "archived safely (Win32=%lu)\n",
-			        error ? error : report.error);
-			wf_efile_set_journal_unavailable(WF_EFJ_FORMAT, 0);
-			lp->copy_off_set = true;
-			lp->copy_off = MSG_COPY_SAFETY_BLOCKED;
-			goto done;
-		}
-	}
-	if (lp->copy_recovery.records) {
-		fputs("piero: copy receipts retained; crash recovery is "
-		      "manual\n",
-		        stderr);
-	}
-	/* the editor's and the settings' replacing saves record their swap there */
-	wf_efile_set_journal(journal);
 	st = wf_copyworker_start(&lp->copy, journal);
 	if (WF_OK != st) {
 		lp->copy = NULL;
@@ -231,6 +165,11 @@ static void start_copy(Loop *lp)
 		lp->copy_off = MSG_COPY_OFF_RECORD;
 		fprintf(stderr, "piero: copying unavailable (%s)\n",
 		        wf_status_name(st));
+	}
+history:
+	wf_main_prepare_history(lp, dir, journal, WF_STATE_BOTH == kind);
+	if (lp->copy) {
+		wf_efile_set_journal(journal);
 	}
 done:
 	free(dir);

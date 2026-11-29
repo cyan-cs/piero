@@ -132,6 +132,7 @@ typedef struct
 	bool copy_off_set;  /* the copy service did not start: */
 	WfMsg copy_off;     /* why, as the message the user is shown */
 	WfCopyJournalInfo copy_recovery; /* what the journal said at startup */
+	WfCopyJournalInfo old_copy_recovery;
 	bool term_editing;               /* the terminal is in editing mode */
 	bool term_modified; /* ... or reports modified keys in the file manager */
 	const WfKeymap *editor_keys; /* the keymap the editor was made with */
@@ -222,6 +223,7 @@ int wf_main_recovery_command(const WfCli *cli);
 void wf_main_refresh_recovery(void *ctx);
 /* Both state folders exist and the older one holds unresolved or unreadable
  * records: copying and replacing saves must stay off (DR-DRAFT-017). */
-bool wf_main_old_state_blocks(void);
+void wf_main_prepare_history(
+        Loop *lp, const wchar_t *dir, const wchar_t *journal, bool inactive);
 
 #endif

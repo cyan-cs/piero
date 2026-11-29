@@ -78,4 +78,14 @@ bool wf_cj_inspect(const wchar_t *path, WfCopyJournalInfo *out);
  * The archive is never replaced and paths recorded in the file are ignored. */
 bool wf_cj_archive_completed(const wchar_t *path, DWORD *error);
 
+/* Rotate incompatible contents without replacing any archive. */
+bool wf_cj_prepare(const wchar_t *path, DWORD *error);
+
+/* Collect read-only recovery reservations before starting file workers. */
+void wf_cj_history_load(
+        const wchar_t *path, bool archives, WfCopyJournalInfo *out);
+void wf_cj_history_uncertain(void);
+bool wf_cj_history_conflicts(
+        const wchar_t *path, const FILE_ID_INFO *id, bool replacing);
+
 #endif

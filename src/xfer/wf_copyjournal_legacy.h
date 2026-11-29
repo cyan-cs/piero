@@ -45,4 +45,12 @@ typedef struct
 bool wf_cj_legacy_analyze(
         const char *data, size_t n, WfLegacyJournalReport *out);
 
+typedef void (*WfLegacyPending)(
+        void *ctx, char kind, const char *id, const char *path, size_t n);
+bool wf_cj_legacy_pending(const char *data,
+        size_t n,
+        WfLegacyJournalReport *out,
+        WfLegacyPending pending,
+        void *ctx);
+
 #endif

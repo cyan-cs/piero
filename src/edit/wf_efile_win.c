@@ -640,13 +640,6 @@ static WfStatus journal_refusal(WfSaveResult *out,
 {
 	if (JOURNAL_MISSING == journal_mode) {
 		switch (journal_gate) {
-		case WF_EFJ_FORMAT:
-			return sv(out, WF_SV_UNSAFE, 0,
-			        "an old or unknown operation history is kept "
-			        "for "
-			        "review (Settings > About): replacing saves "
-			        "are "
-			        "locked; original unchanged");
 		case WF_EFJ_NO_STATE:
 			return sv(out, WF_SV_IO, journal_gate_error,
 			        "the local state folder is unavailable, so the "
@@ -666,11 +659,6 @@ static WfStatus journal_refusal(WfSaveResult *out,
 		        "the swap could not be recorded; original unchanged");
 	}
 	switch (open_why) {
-	case WF_CJ_OPEN_FORMAT:
-		return sv(out, WF_SV_UNSAFE, 0,
-		        "an old or unknown operation history is kept for "
-		        "review (Settings > About): replacing saves are "
-		        "locked; original unchanged");
 	case WF_CJ_OPEN_NOMEM:
 		return sv(out, WF_SV_IO, open_error,
 		        "out of memory; original unchanged");
@@ -681,8 +669,6 @@ static WfStatus journal_refusal(WfSaveResult *out,
 	}
 }
 
-/* Renames the object behind `h` to `target` (an extended path) without ever
- * replacing something: a taken name is an error. */
 /* The original's creation time and file attributes, onto the new file. */
 static void carry_basic(HANDLE to, HANDLE from)
 {
@@ -748,10 +734,11 @@ static WfStatus encode_for_save(const char *utf8,
 	return st;
 }
 
-WfStatus wf_efile_save_new(const wchar_t *path,
+static WfStatus save_new(const wchar_t *path,
         const char *utf8,
         size_t n,
         WfEncoding enc,
+        WfCopyJournal *jr,
         WfSaveResult *out)
 {
 	uint8_t *bytes = NULL;
@@ -774,6 +761,11 @@ WfStatus wf_efile_save_new(const wchar_t *path,
 		        "SFTP places are read-only: nothing is written there");
 	}
 	wsl = is_wsl(path);
+	if (wf_cj_history_conflicts(path, NULL, false)) {
+		return sv(out, WF_SV_UNSAFE, ERROR_TRANSACTIONAL_CONFLICT,
+		        "the name may be needed for recovery; choose a new "
+			"name");
+	}
 	s = encode_for_save(utf8, n, enc, &bytes, &bytes_n, out);
 	if (WF_OK != s || WF_SV_ENCODE == out->verdict) {
 		return s;
@@ -786,6 +778,11 @@ WfStatus wf_efile_save_new(const wchar_t *path,
 	if (WF_OK != s) {
 		free(bytes);
 		return s;
+	}
+	if (!wf_cj_intent(jr, path)) {
+		free(ext);
+		free(bytes);
+		return journal_refusal(out, WF_CJ_OPEN_OK, 0, true);
 	}
 	h = CreateFileW(ext, GENERIC_WRITE | GENERIC_READ, 0, NULL, CREATE_NEW,
 	        FILE_ATTRIBUTE_NORMAL, NULL);
@@ -808,6 +805,13 @@ WfStatus wf_efile_save_new(const wchar_t *path,
 		        "the new file cannot be inspected");
 	}
 	created = st.id;
+	if (!wf_cj_created(jr, path, &created)) {
+		CloseHandle(h);
+		drop_temp(ext, &created, out);
+		free(ext);
+		free(bytes);
+		return journal_refusal(out, WF_CJ_OPEN_OK, 0, true);
+	}
 	if (!write_all_c(h, bytes, bytes_n, &error, true) ||
 	        !FlushFileBuffers(h)) {
 		if (!error) {
@@ -840,8 +844,36 @@ WfStatus wf_efile_save_new(const wchar_t *path,
 		        "be verified");
 	}
 	memcpy(out->stamp.sha256, digest, sizeof digest);
+	(void)wf_cj_gone(jr, &created);
 	free(bytes);
 	return sv(out, WF_SV_OK, 0, NULL);
+}
+
+WfStatus wf_efile_save_new(const wchar_t *path,
+        const char *utf8,
+        size_t n,
+        WfEncoding enc,
+        WfSaveResult *out)
+{
+	WfCopyJournal *jr = NULL;
+	WfCopyJournalOpenWhy why = WF_CJ_OPEN_OK;
+	DWORD error = 0;
+	WfStatus status;
+
+	if (!path || !out || (n && !utf8)) {
+		return WF_E_INVAL;
+	}
+	memset(out, 0, sizeof *out);
+	if (JOURNAL_ON == journal_mode) {
+		jr = wf_cj_open_why(journal_path, &why, &error);
+	}
+	if (JOURNAL_MISSING == journal_mode ||
+	        (JOURNAL_ON == journal_mode && !jr)) {
+		return journal_refusal(out, why, error, false);
+	}
+	status = save_new(path, utf8, n, enc, jr, out);
+	wf_cj_close(jr);
+	return status;
 }
 
 #define BACKUPS_MAX 9u
@@ -943,6 +975,7 @@ static WfStatus wsl_save_over(const wchar_t *path,
         const uint8_t *bytes,
         size_t bytes_n,
         const uint8_t digest[32],
+        WfCopyJournal *jr,
         WfSaveResult *out)
 {
 	wchar_t *ext = NULL, *eback = NULL, backup[WF_EFILE_PATH];
@@ -1040,6 +1073,17 @@ static WfStatus wsl_save_over(const wchar_t *path,
 		}
 		if (WF_OK != wf_path_to_extended(backup, &eback)) {
 			s = WF_E_NOMEM;
+			goto done;
+		}
+		if (wf_cj_history_conflicts(backup, NULL, false)) {
+			s = sv(out, WF_SV_RECOVERY,
+			        ERROR_TRANSACTIONAL_CONFLICT,
+			        "the name may be needed for recovery; choose a "
+				"new name");
+			goto done;
+		}
+		if (!wf_cj_aside(jr, path, backup, &was->id)) {
+			s = journal_refusal(out, WF_CJ_OPEN_OK, 0, true);
 			goto done;
 		}
 		hb = CreateFileW(eback, GENERIC_READ | GENERIC_WRITE, 0, NULL,
@@ -1260,6 +1304,11 @@ WfStatus wf_efile_save_over(const wchar_t *path,
 		        "SFTP places are read-only: nothing is written there");
 	}
 	(void)opt; /* Every replacement now retains its original. */
+	if (wf_cj_history_conflicts(path, &was->id, true)) {
+		return sv(out, WF_SV_RECOVERY, ERROR_TRANSACTIONAL_CONFLICT,
+		        "the name may be needed for recovery; choose a new "
+			"name");
+	}
 	s = encode_for_save(utf8, n, enc, &bytes, &bytes_n, out);
 	if (WF_OK != s || WF_SV_ENCODE == out->verdict) {
 		return s;
@@ -1269,7 +1318,18 @@ WfStatus wf_efile_save_over(const wchar_t *path,
 		return sv(out, WF_SV_IO, ERROR_GEN_FAILURE, "hashing failed");
 	}
 	if (is_wsl(path)) {
-		s = wsl_save_over(path, was, bytes, bytes_n, digest, out);
+		if (JOURNAL_ON == journal_mode) {
+			jr = wf_cj_open_why(
+			        journal_path, &open_why, &open_error);
+		}
+		if (JOURNAL_MISSING == journal_mode ||
+		        (JOURNAL_ON == journal_mode && !jr)) {
+			s = journal_refusal(out, open_why, open_error, false);
+		} else {
+			s = wsl_save_over(
+			        path, was, bytes, bytes_n, digest, jr, out);
+		}
+		wf_cj_close(jr);
 		free(bytes);
 		return s;
 	}
@@ -1304,6 +1364,12 @@ WfStatus wf_efile_save_over(const wchar_t *path,
 		        : sv(out, WF_SV_IO, error,
 		                  "the retained original's name cannot be "
 		                  "checked");
+		goto done;
+	}
+	if (wf_cj_history_conflicts(backup, NULL, false)) {
+		s = sv(out, WF_SV_RECOVERY, ERROR_TRANSACTIONAL_CONFLICT,
+		        "the name may be needed for recovery; choose a new "
+			"name");
 		goto done;
 	}
 	error = 0;

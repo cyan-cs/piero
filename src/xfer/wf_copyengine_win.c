@@ -1081,6 +1081,13 @@ static Outcome copy_file(Run *r,
 		}
 		replace = true;
 	}
+	if (!r->stage &&
+	        wf_cj_history_conflicts(
+	                dst, replace ? &d0.id : NULL, replace)) {
+		note_failure(
+		        r, rel, WF_CF_RECOVERY, ERROR_TRANSACTIONAL_CONFLICT);
+		goto done;
+	}
 	/* the source */
 	in = CreateFileW(src_x, GENERIC_READ,
 	        FILE_SHARE_READ |
@@ -1311,7 +1318,9 @@ static Outcome copy_file(Run *r,
 		 * (A) before it is moved, so that a crash between the two renames
 		 * puts it back instead of removing it. If it cannot be recorded
 		 * nothing is moved. */
-		journalled = aside_x && wf_cj_aside(r->jr, dst, aside, &d0.id);
+		journalled = aside_x &&
+		        !wf_cj_history_conflicts(aside, NULL, false) &&
+		        wf_cj_aside(r->jr, dst, aside, &d0.id);
 		if (!aside_x || !journalled ||
 		        !wf_file_rename_noclobber(old, aside_x, &error)) {
 			if (!error) {
@@ -2001,6 +2010,11 @@ static Outcome copy_dir_staged(Run *r,
 		goto done;
 	}
 	staging_leaf(stage_name, WF_ARRAY_LEN(stage_name));
+	if (wf_cj_history_conflicts(final_p, NULL, false)) {
+		note_failure(
+		        r, rel, WF_CF_RECOVERY, ERROR_TRANSACTIONAL_CONFLICT);
+		goto done;
+	}
 	if (WF_OK != wf_path_join(dst_dir, stage_name, &stage_p) ||
 	        !(stage_x = xp(stage_p))) {
 		note_failure(
@@ -2346,6 +2360,20 @@ WfStatus wf_copyengine_run(const WfCopySpec *spec,
 		run.src_sum = 0;
 		run.src_n = 0;
 		run.made_ok = false;
+		FILE_ID_INFO source_id = {
+		        .VolumeSerialNumber = item->snap.id.volume};
+		memcpy(source_id.FileId.Identifier, item->snap.id.id,
+		        sizeof source_id.FileId.Identifier);
+		if ((WF_CJ_RECYCLE == spec->kind ||
+		            WF_CJ_MOVE_ACROSS == spec->kind) &&
+		        wf_cj_history_conflicts(src, &source_id, true)) {
+			out->sources_kept++;
+			out->sources_untouched++;
+			note_failure(&run, item->name, WF_CF_RECOVERY,
+			        ERROR_TRANSACTIONAL_CONFLICT);
+			free(src);
+			continue;
+		}
 		if (WF_CJ_RECYCLE == spec->kind) {
 			WfRecycleReport rr = {0};
 			WfStatus st = com

@@ -901,10 +901,13 @@ static SaveOutcome do_save(WfEditSession *s)
 		(void)wf_msgf(s->label, sizeof s->label, MSG_ED_ASK_CONFLICT,
 		        &WF_ARG_S(name), 1);
 		return SAVE_ASKING;
+	case WF_SV_RECOVERY:
 	case WF_SV_GONE:
 		s->pk = PR_GONE;
 		wf_choice_begin(&s->choice, "sc", 1);
-		(void)wf_msgf(s->label, sizeof s->label, MSG_ED_ASK_GONE,
+		(void)wf_msgf(s->label, sizeof s->label,
+		        WF_SV_RECOVERY == r.verdict ? MSG_ED_ASK_RECOVERY
+		                                    : MSG_ED_ASK_GONE,
 		        &WF_ARG_S(name), 1);
 		return SAVE_ASKING;
 	case WF_SV_EXISTS:

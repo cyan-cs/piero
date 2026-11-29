@@ -68,18 +68,21 @@ working files live under `%LOCALAPPDATA%\piero`. When only the older `wfile` fol
 exists, it remains in use. When both exist, piero uses `piero` and checks `wfile`
 for unresolved records. The older folder stays in place.
 
-At startup, piero archives a headerless copy journal in the active folder only
-when every record pairs unambiguously and the local recovery store has no
-unresolved or unreadable records. The original bytes are preserved beside
-`copy-journal.txt` as `copy-journal.txt.legacy.bak`. The next writer initializes
-the current format. An existing archive, an active writer, an access error or
-an incomplete history leaves the records in place for review. With both folders
-present, a proven closed legacy journal in the inactive folder can stay there.
+At startup, piero preserves an incompatible copy journal by renaming it in the
+active state folder to `copy-journal.txt.legacy.bak` or an unused numbered
+variant. It initializes a current `copy-journal.txt` separately. Archives are
+never overwritten. An active writer or an unsafe state path can prevent this
+step. Copy and saves require a writable current journal.
 
-Unknown, malformed or unresolved records can block copying and replacing saves.
-Inspect Settings > About and the startup diagnostics. Keep the records,
-backups, originals and leftover temporary files for inspection. Copy receipts in
-`copy-journal.txt` are an inventory, not an automatic rollback or resume mechanism.
+Identifiable pending names and file identities remain reserved for recovery.
+When recovery targets cannot be determined, Copy and the editor refuse to
+replace existing files. Copy also refuses to retire a source in that case.
+Use Save As with a new name or copy to a new destination. These paths preserve
+existing files and refuse known recovery conflicts. Check Settings > About for
+history that needs review. Restart piero after resolving historical records so
+the pending names can be checked again. Keep records, backups, originals and
+leftover temporary files for inspection. Copy receipts are an inventory for
+manual review.
 Bulk rename has its own recovery prompt at the next start.
 
 `--abandon-recovery <id>` inspects a local recovery record and requires the exact

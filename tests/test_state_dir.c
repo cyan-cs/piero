@@ -265,10 +265,10 @@ static void records_left_in_the_older_folder_are_found(void)
 	fresh(L"old-records", root);
 	CHECK(mk(root, L"wfile"));
 	at(root, L"wfile\\journal", journal);
-	/* nothing there: nothing found, nothing blocks */
+	/* Nothing is recorded in a missing store. */
 	memset(&r, 0, sizeof r);
 	wf_state_look_store(&r, journal);
-	CHECK(!wf_state_report_blocks(&r) && !wf_state_report_any(&r));
+	CHECK(!wf_state_report_any(&r));
 	CHECK(wf_recovery_store_open(journal, true, &store, &error));
 	if (!store) {
 		return;
@@ -277,41 +277,41 @@ static void records_left_in_the_older_folder_are_found(void)
 	        store, id, L"REMOVED-TEST-VOLUME", "journal", 7, &error));
 	memset(&r, 0, sizeof r);
 	wf_state_look_store(&r, journal);
-	CHECK(1 == r.unresolved && wf_state_report_blocks(&r));
-	/* resolved by hand: the gate lifts */
+	CHECK(1 == r.unresolved && wf_state_report_any(&r));
+	/* Explicit abandonment clears the outstanding record. */
 	CHECK(wf_recovery_store_abandon(store, id, id, &report));
 	wf_recovery_store_close(store);
 	memset(&r, 0, sizeof r);
 	wf_state_look_store(&r, journal);
-	CHECK(0 == r.unresolved && !wf_state_report_blocks(&r));
+	CHECK(0 == r.unresolved && !wf_state_report_any(&r));
 }
 
-static void anything_unreadable_blocks_and_notices_alone_do_not(void)
+static void unreadable_records_and_drafts_are_reported(void)
 {
 	wchar_t root[MAX_PATH], p[1100];
 	WfStateReport r;
 
 	fresh(L"old-unreadable", root);
 	CHECK(mk(root, L"wfile"));
-	/* a file where the journal folder should be: unknown means stopped */
+	/* A file in place of the store is reported as unknown. */
 	CHECK(put(root, L"wfile\\journal", "not a folder"));
 	at(root, L"wfile\\journal", p);
 	memset(&r, 0, sizeof r);
 	wf_state_look_store(&r, p);
-	CHECK(r.store_unknown && wf_state_report_blocks(&r));
-	/* a receipt inventory that is not one: stopped as well */
+	CHECK(r.store_unknown && wf_state_report_any(&r));
+	/* Unrecognized receipt bytes still require review. */
 	CHECK(put(
 	        root, L"wfile\\copy-journal.txt", "garbage, not a journal\n"));
 	at(root, L"wfile\\copy-journal.txt", p);
 	memset(&r, 0, sizeof r);
 	wf_state_look_copy_journal(&r, p);
-	CHECK(wf_state_report_blocks(&r) && (r.copy_legacy || r.copy_invalid));
+	CHECK(wf_state_report_any(&r) && (r.copy_legacy || r.copy_invalid));
 	/* a folder where the inventory file belongs cannot be read as one */
 	CHECK(mk(root, L"wfile\\copy-journal.d"));
 	at(root, L"wfile\\copy-journal.d", p);
 	memset(&r, 0, sizeof r);
 	wf_state_look_copy_journal(&r, p);
-	CHECK(r.copy_invalid && wf_state_report_blocks(&r));
+	CHECK(r.copy_invalid && wf_state_report_any(&r));
 	/* drafts left behind: a notice, the files stay, nothing is stopped */
 	CHECK(mk(root, L"wfile\\drafts"));
 	at(root, L"wfile\\drafts", p);
@@ -321,8 +321,8 @@ static void anything_unreadable_blocks_and_notices_alone_do_not(void)
 	CHECK(put(root, L"wfile\\drafts\\a.draft", "unsaved"));
 	memset(&r, 0, sizeof r);
 	wf_state_look_drafts(&r, p);
-	CHECK(r.drafts && wf_state_report_any(&r) &&
-	        !wf_state_report_blocks(&r));
+	CHECK(r.drafts && wf_state_report_any(&r) && !r.unresolved &&
+	        !r.store_unknown && !r.copy_invalid && !r.copy_legacy);
 	CHECK(holds(root, L"wfile\\drafts\\a.draft", "unsaved"));
 	/* a missing inventory and a missing drafts folder are nothing */
 	at(root, L"wfile\\copy-journal.missing", p);
@@ -451,7 +451,7 @@ int main(void)
 	the_folder_is_chosen_by_what_exists();
 	the_path_follows_the_choice_and_creates_nothing();
 	records_left_in_the_older_folder_are_found();
-	anything_unreadable_blocks_and_notices_alone_do_not();
+	unreadable_records_and_drafts_are_reported();
 	drafts_follow_the_same_choice();
 	the_decoder_host_is_staged_under_the_folder_in_use();
 	remove_tree(scratch);

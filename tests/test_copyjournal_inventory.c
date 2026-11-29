@@ -39,10 +39,8 @@ static bool same_bytes(const wchar_t *path, const char *bytes, DWORD size)
 
 static bool no_source_after_archive(const wchar_t *path)
 {
-	DWORD error;
-	/* A second process has already published the backup. */
-	return !wf_cj_archive_completed(path, &error) &&
-	        error == ERROR_FILE_NOT_FOUND;
+	WfCopyJournalInfo info;
+	return wf_cj_inspect(path, &info) && info.format == WF_CJ_MISSING;
 }
 
 /* Every path is inside a newly manifested scratch area. Receipts may describe
@@ -51,11 +49,23 @@ int wmain(int argc, wchar_t **argv)
 {
 	if (argc == 4 && !wcscmp(argv[1], L"--archive-child")) {
 		DWORD error;
-		if (!wf_cj_archive_completed(argv[2], &error)) {
+		if (!wf_cj_prepare(argv[2], &error)) {
 			return 2;
 		}
 		wf_test_crash_boundary(argv[3]);
 		return 2;
+	}
+	if (argc == 3 && !wcscmp(argv[1], L"--prepare-child")) {
+		DWORD error;
+		if (!wf_cj_prepare(argv[2], &error)) {
+			return 2;
+		}
+		WfCopyJournal *writer = wf_cj_open(argv[2]);
+		if (!writer) {
+			return 3;
+		}
+		wf_cj_close(writer);
+		return 0;
 	}
 	P0Lab lab = {0};
 	wchar_t log[1024], victim[1024], link[1024], backup[1024];
@@ -168,6 +178,13 @@ int wmain(int argc, wchar_t **argv)
 	CHECK(same_bytes(victim, "PRESERVE", 8));
 	DWORD error;
 	CHECK(!wf_cj_archive_completed(log, &error));
+	wchar_t foreign[1024], foreign_backup[1024];
+	const char unknown[] = "PIERO-COPY-RECEIPTS 99\nopaque bytes\n";
+	CHECK(p0_lab_path(&lab, L"foreign.txt", foreign, 1024));
+	CHECK(p0_lab_path(&lab, L"foreign.txt.legacy.bak", foreign_backup, 1024));
+	CHECK(write_bytes(foreign, unknown, sizeof unknown - 1));
+	CHECK(wf_cj_prepare(foreign, &error));
+	CHECK(same_bytes(foreign_backup, unknown, sizeof unknown - 1));
 	int bytes = snprintf(legacy, sizeof legacy,
 	        "I 100 1 - %s\nC 100 1 %s %s\nG 101 1 %s -\n", utf8, idtext,
 	        utf8, idtext);
@@ -219,6 +236,45 @@ int wmain(int argc, wchar_t **argv)
 	CHECK(same_bytes(log, legacy, (DWORD)bytes));
 	CHECK(same_bytes(backup, legacy, (DWORD)bytes));
 	CHECK(same_bytes(victim, "PRESERVE", 8));
+
+	/* Two processes can encounter the same damaged inventory. Neither can
+	 * replace the older archive and both can proceed after one rename. */
+	const char damaged[] = "PIERO-COPY-RECEIPTS 2\nI 1 1 - torn";
+	CHECK(write_bytes(log, damaged, sizeof damaged - 1));
+	PROCESS_INFORMATION children[2] = {0};
+	for (size_t i = 0; i < 2; i++) {
+		STARTUPINFOW si = {.cb = sizeof si};
+		swprintf(command, 2400, L"\"%ls\" --prepare-child \"%ls\"", exe,
+		        log);
+		CHECK(CreateProcessW(exe, command, NULL, NULL, FALSE,
+		        CREATE_NO_WINDOW, NULL, NULL, &si, &children[i]));
+	}
+	for (size_t i = 0; i < 2; i++) {
+		if (children[i].hProcess) {
+			DWORD result = STILL_ACTIVE;
+			DWORD wait =
+			        WaitForSingleObject(children[i].hProcess, 5000);
+			if (wait != WAIT_OBJECT_0) {
+				TerminateProcess(children[i].hProcess, 2);
+				WaitForSingleObject(children[i].hProcess, 5000);
+			}
+			CHECK(wait == WAIT_OBJECT_0 &&
+			        GetExitCodeProcess(
+			                children[i].hProcess, &result) &&
+			        0 == result);
+			CloseHandle(children[i].hThread);
+			CloseHandle(children[i].hProcess);
+		}
+	}
+	wchar_t second[1024];
+	CHECK(p0_lab_path(&lab, L"receipts.txt.legacy.1.bak", second, 1024));
+	CHECK(same_bytes(second, damaged, sizeof damaged - 1));
+	CHECK(same_bytes(backup, legacy, (DWORD)bytes));
+	journal = wf_cj_open(log);
+	CHECK(journal != NULL && wf_cj_intent(journal, victim));
+	wf_cj_close(journal);
+	CHECK(wf_cj_inspect(log, &info) && info.format == WF_CJ_RECEIPTS &&
+	        info.records == 1);
 	CHECK(0 == p0_lab_close(&lab, 1));
 	return TEST_RESULT();
 }

@@ -29,7 +29,6 @@
 #define GATE_ID_NEW L"22222222-2222-2222-2222-222222222222"
 #define GATE_NOTE_TEXT "hello\r\nworld\r\n"
 #define GATE_SAVE_REFUSED "Not saved"
-#define GATE_COPY_REFUSED "Copy blocked: unverified history"
 #define GATE_OPEN_REFUSED "OPEN unavailable: piero's private state folder"
 #define GATE_COPY_NO_STATE "COPY unavailable: the folder for piero's records"
 #define GATE_COPY_NO_RECORD "COPY unavailable: the copy record cannot be opened"
@@ -615,7 +614,7 @@ static int gate_cli(
  */
 /* badge: 1 the header must say "Needs review", 0 it must not, -1 either way */
 static bool gate_session(
-        Gate *g, bool blocked, int badge, const char *copy_refusal)
+        Gate *g, bool save_blocked, int badge, const char *copy_refusal)
 {
 	Product *pr = &g->pr;
 	char name[96], text[256];
@@ -649,18 +648,21 @@ static bool gate_session(
 	GATE_STEP("e", "Ln 1/3", "editor_opens");
 	GATE_STEP("X", "[Modified]", "editor_typing");
 	pty_send(&pr->p, "\x13", 1); /* Ctrl+S */
-	ok = product_wait(&pr->p, blocked ? GATE_SAVE_REFUSED : "Saved",
+	ok = product_wait(&pr->p,
+	        save_blocked ? (copy_refusal ? GATE_SAVE_REFUSED
+	                                     : "may be needed for recovery")
+	                     : "Saved",
 	        pr->screen, sizeof pr->screen);
 	snprintf(name, sizeof name, "%s_editor_ctrl_s", g->tag);
 	product_snapshot(pr, name);
-	ev_check(pr->e, name, 0, blocked ? "the save is refused" : "Saved",
+	ev_check(pr->e, name, 0, save_blocked ? "the save is refused" : "Saved",
 	        ok ? "observed" : "missing", ok);
 	if (!ok) {
 		return false;
 	}
 	Sleep(250);
 	ok = gate_snap(g->note, &now);
-	if (blocked) {
+	if (save_blocked) {
 		/* the file is the very same file with the very same bytes, and
 		 * nothing was made beside it */
 		bool same = ok && gate_same(&now, &g->note0);
@@ -678,7 +680,10 @@ static bool gate_session(
 		if (!same || !listing) {
 			return false;
 		}
-		/* the lists come back, and the keyboard still works */
+		/* Close the recovery Save As choice before leaving the editor. */
+		if (!copy_refusal) {
+			GATE_STEP("c", "[Modified]", "recovery_save_as_cancel");
+		}
 		GATE_STEP("\x18", "Save changes to note.txt?",
 		        "editor_leave_asks");
 		GATE_STEP("d", "NORMAL", "editor_discard_returns");
@@ -720,18 +725,17 @@ static bool gate_session(
 	GATE_STEP("\r", "0 items", "copy_destination");
 	pty_send(&pr->p, "p", 1);
 	ok = product_wait(&pr->p,
-	        blocked ? (copy_refusal ? copy_refusal : GATE_COPY_REFUSED)
-	                : "COPY done: 1 file(s)",
+	        copy_refusal ? copy_refusal : "COPY done: 1 file(s)",
 	        pr->screen, sizeof pr->screen);
 	snprintf(name, sizeof name, "%s_copy_paste", g->tag);
 	product_snapshot(pr, name);
 	ev_check(pr->e, name, 0,
-	        blocked ? "the copy is refused" : "COPY done: 1 file(s)",
+	        copy_refusal ? "the copy is refused" : "COPY done: 1 file(s)",
 	        ok ? "observed" : "missing", ok);
 	if (!ok) {
 		return false;
 	}
-	if (blocked) {
+	if (copy_refusal) {
 		/* an internal name is never the explanation */
 		ok = NULL == strstr(pr->screen, "P0-STORAGE") &&
 		        NULL == strstr(pr->screen, "engine disabled");
@@ -746,7 +750,7 @@ static bool gate_session(
 	Sleep(400); /* a job that was wrongly accepted would be finished by now */
 	swprintf(copy, 1200, L"%ls\\doc.txt", g->dest);
 	tree = gate_tree_text(g->dest);
-	if (blocked) {
+	if (copy_refusal) {
 		bool empty =
 		        tree && !strcmp(tree, g->dest0) && !file_exists(copy);
 
@@ -776,7 +780,7 @@ static bool gate_session(
 	if (!ok) {
 		return false;
 	}
-	if (blocked) {
+	if (copy_refusal) {
 		/* the program is still answering: it goes back to the folder
 		 * and lists it, and the files are still there */
 		if (!go_by_path_bar(
@@ -832,7 +836,7 @@ typedef struct
 	bool piero_dir; /* %LOCALAPPDATA%\piero exists */
 	bool wfile_dir; /* %LOCALAPPDATA%\wfile exists (empty unless a record) */
 	GateRecord old_kind; /* what the older folder holds */
-	bool blocked;        /* the program must refuse to copy and replace */
+	bool blocked;        /* opaque history must refuse replacing saves */
 	const char *why;     /* a reason the program must give at startup */
 } GateCase;
 
@@ -902,7 +906,8 @@ static bool gate_resolution(Ev *e)
 	Gate *g;
 	bool ok = false;
 	char out[4096];
-	wchar_t args[200], old_journal[1100], new_journal[1100], old_wjr[1200];
+	wchar_t args[200], old_journal[1100], new_journal[1100], old_wjr[1200],
+	        copied[1200];
 	char *new_before = NULL, *old_before = NULL;
 	int code;
 	int fails = e->fails;
@@ -922,13 +927,14 @@ static bool gate_resolution(Ev *e)
 		goto done;
 	}
 	swprintf(old_wjr, 1200, L"%ls\\%ls.wjr", old_journal, GATE_ID_OLD);
+	swprintf(copied, 1200, L"%ls\\doc.txt", g->dest);
 	new_before = gate_tree_text(new_journal);
 	old_before = gate_tree_text(old_journal);
 	g->old0 = NULL;
 	swprintf(args, 200, L"--abandon-recovery %ls", GATE_ID_OLD);
 
 	/* 1: the older record is there, so the program refuses */
-	if (!gate_session(g, true, true, NULL)) {
+	if (!gate_session(g, true, true, NULL) || !DeleteFileW(copied)) {
 		goto done;
 	}
 	/* 2: a wrong confirmation changes nothing, and the gate stays */
@@ -945,7 +951,7 @@ static bool gate_resolution(Ev *e)
 	                "byte for byte as before")) {
 		goto done;
 	}
-	if (!gate_session(g, true, true, NULL)) {
+	if (!gate_session(g, true, true, NULL) || !DeleteFileW(copied)) {
 		goto done;
 	}
 	/* 3: the exact ID resolves it, and only it */
@@ -960,9 +966,9 @@ static bool gate_resolution(Ev *e)
 	                "the piero store is byte for byte as before")) {
 		goto done;
 	}
-	/* 4: the next start is free: replacing saves and copies work again */
-	ok = gate_session(g, false, true,
-	        NULL); /* the piero store keeps its own record */
+	/* 4: the active store still holds its own unresolved record */
+	ok = gate_session(
+	        g, true, true, NULL); /* the piero store keeps its own record */
 done:
 	ok = ok && e->fails == fails;
 	if (!ok) {
@@ -1068,9 +1074,10 @@ static bool gate_selection(Ev *e, SelKind kind, const char *tag)
 		goto done;
 	}
 	/* the program starts from it */
-	/* an unresolved record in the folder in use is a notice (the badge),
-	 * not a stop */
-	ok = gate_session(g, blocked,
+	/* An opaque recovery target limits replacing saves only. */
+	ok = gate_session(g,
+	        blocked || SEL_NEW_ONLY == kind || SEL_OLD_ONLY == kind ||
+	                SEL_BOTH == kind,
 	        SEL_DENIED == kind ? -1
 	                           : blocked || SEL_NEW_ONLY == kind ||
 	                        SEL_OLD_ONLY == kind || SEL_BOTH == kind,
@@ -1251,7 +1258,7 @@ static bool gate_closed_copy_history(
 
 static int scn_state_gate(Ev *e)
 {
-	/* A and B: the older folder holds something the program must not step over */
+	/* A and B: the older folder holds targets that cannot be determined */
 	static const GateCase blocked[] = {
 	        {"gate_unresolved_record", true, true, REC_VALID, true,
 	                "older state folder"},

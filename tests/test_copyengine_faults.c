@@ -1016,6 +1016,42 @@ static void purge(const wchar_t *dir)
 	FindClose(f);
 }
 
+static void recovery_conflicts_are_per_destination(void)
+{
+	wchar_t src[1100], reserved[1100], separate[1100], archive[1100];
+	char utf8[3072], receipt[3200];
+	WfCopyJournalInfo info;
+	WfCopyResult result;
+
+	reset();
+	swprintf(src, 1100, L"%ls\\reserved.txt", src_dir);
+	swprintf(reserved, 1100, L"%ls\\reserved.txt", dst_dir);
+	swprintf(separate, 1100, L"%ls\\separate.txt", src_dir);
+	swprintf(archive, 1100, L"%ls\\legacy.txt", dst_dir);
+	CHECK(put(src, "new", 3) && put(separate, "new", 3));
+	CHECK(WideCharToMultiByte(CP_UTF8, 0, reserved, -1, utf8, sizeof utf8,
+	              NULL, NULL) > 0);
+	int n = snprintf(receipt, sizeof receipt, "I 100 1 - %s\n", utf8);
+	CHECK(n > 0 && put(archive, receipt, (DWORD)n));
+	wf_cj_history_load(archive, false, &info);
+	CHECK(info.legacy_unresolved == 1);
+
+	result = attempt(L"reserved.txt", WF_COLLIDE_STOP, WF_VERIFY_SHA256);
+	CHECK(result.failure_total == 1 &&
+	        result.failures[0].kind == WF_CF_RECOVERY && !exists(reserved));
+	wf_copyresult_free(&result);
+	result = attempt(L"separate.txt", WF_COLLIDE_STOP, WF_VERIFY_SHA256);
+	CHECK(result.files_copied == 1 && !result.failure_total);
+	wf_copyresult_free(&result);
+	CHECK(put(reserved, "keep", 4));
+	result = attempt(
+	        L"reserved.txt", WF_COLLIDE_OVERWRITE, WF_VERIFY_SHA256);
+	CHECK(result.failure_total == 1 &&
+	        result.failures[0].kind == WF_CF_RECOVERY &&
+	        content_is(reserved, "keep"));
+	wf_copyresult_free(&result);
+}
+
 int main(void)
 {
 	for (FinalPathFault fault = FINAL_PATH_OK; fault <= FINAL_PATH_GREW;
@@ -1048,6 +1084,9 @@ int main(void)
 	a_listing_that_fails_is_not_a_finished_folder();
 	a_folder_is_all_or_nothing();
 	empty_and_many_file_folders();
+	purge(src_dir);
+	purge(dst_dir);
+	recovery_conflicts_are_per_destination();
 	purge(src_dir);
 	purge(dst_dir);
 	DeleteFileW(journal);

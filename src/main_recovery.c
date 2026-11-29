@@ -223,11 +223,64 @@ static bool look_old_state(WfStateReport *r)
 	return true;
 }
 
-bool wf_main_old_state_blocks(void)
+void wf_main_prepare_history(
+        Loop *lp, const wchar_t *dir, const wchar_t *journal, bool inactive)
 {
 	WfStateReport r = {0};
+	wchar_t *path = NULL;
+	DWORD error = 0;
+	WfCopyJournalInfo inventory;
 
-	return !look_old_state(&r) || wf_state_report_blocks(&r);
+	wf_cj_history_load(journal, true, &lp->copy_recovery);
+	if (wf_path_join(dir, L"journal", &path) != WF_OK) {
+		wf_cj_history_uncertain();
+	} else {
+		wf_state_look_store(&r, path);
+		free(path);
+		if (r.unresolved || r.store_unknown || r.limit) {
+			wf_cj_history_uncertain();
+		}
+	}
+	if (!inactive) {
+		return;
+	}
+	r = (WfStateReport){0};
+	if (wf_startup_legacy_path(
+	            L"LOCALAPPDATA", L"journal", &path, &error) == WF_OK) {
+		wf_state_look_store(&r, path);
+		free(path);
+	} else {
+		r.store_unknown = true;
+	}
+	if (r.unresolved || r.store_unknown || r.limit) {
+		wf_cj_history_uncertain();
+	}
+	if (wf_startup_legacy_path(L"LOCALAPPDATA", L"copy-journal.txt", &path,
+	            &error) != WF_OK) {
+		wf_cj_history_uncertain();
+		return;
+	}
+	wf_cj_history_load(path, false, &inventory);
+	wf_cj_history_load(path, true, &lp->old_copy_recovery);
+	free(path);
+}
+
+static void note_inventory(const WfCopyJournalInfo *info, WfApp *app)
+{
+	if (info->format == WF_CJ_MISSING || info->format == WF_CJ_EMPTY ||
+	        info->format == WF_CJ_RECEIPTS) {
+		return;
+	}
+	if (info->format == WF_CJ_LEGACY_COMPLETE) {
+		app->recovery.causes |= WF_RECOVERY_NOTICE_ARCHIVED;
+		return;
+	}
+	WfStateReport r = {0};
+	r.copy_legacy = info->format == WF_CJ_LEGACY;
+	r.copy_invalid = !r.copy_legacy;
+	r.unresolved = info->legacy_unresolved;
+	r.error = info->error;
+	note_report(&r, app);
 }
 
 static void count_local_recovery(WfApp *app)
@@ -275,6 +328,8 @@ void wf_main_refresh_recovery(void *ctx)
 	lp->app.recovery.causes = 0;
 	lp->app.recovery.error = 0;
 	count_local_recovery(&lp->app);
+	note_inventory(&lp->copy_recovery, &lp->app);
+	note_inventory(&lp->old_copy_recovery, &lp->app);
 	if (wf_startup_state_path(L"LOCALAPPDATA", L"copy-journal.txt", &path,
 	            NULL, &error) != WF_OK ||
 	        !wf_cj_inspect(path, &inventory) ||

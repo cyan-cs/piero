@@ -63,6 +63,7 @@ static WfConfigSaveVerdict from_save(const WfSaveResult *s)
 	case WF_SV_GONE:
 	case WF_SV_EXISTS:               return WF_CS_CONFLICT;
 	case WF_SV_UNSAFE:
+	case WF_SV_RECOVERY:
 	case WF_SV_ENCODE:               return WF_CS_REFUSED;
 	case WF_SV_IO:                   break;
 	}

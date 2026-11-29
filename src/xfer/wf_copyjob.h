@@ -107,6 +107,7 @@ typedef enum
 	WF_CF_EXISTS,       /* the name is taken (policy STOP, or a folder) */
 	WF_CF_DEST_CHANGED, /* the file to replace changed meanwhile */
 	WF_CF_DEST_UNSAFE,  /* replacing it would lose something */
+	WF_CF_RECOVERY,     /* a path may be needed for recovery */
 	WF_CF_NO_SPACE,
 	WF_CF_WRITE_FAILED,
 	WF_CF_VERIFY_FAILED, /* read-back differed or could not be done */

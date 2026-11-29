@@ -32,9 +32,6 @@ void wf_state_look_copy_journal(WfStateReport *r, const wchar_t *path);
  * allocation/open failure prevents checking for entries. */
 void wf_state_look_drafts(WfStateReport *r, const wchar_t *dir);
 
-/* Copying and replacing saves must stay off: something is unresolved or
- * could not be judged. Receipts and drafts alone only call for a notice. */
-bool wf_state_report_blocks(const WfStateReport *r);
 /* Anything at all was found. */
 bool wf_state_report_any(const WfStateReport *r);
 

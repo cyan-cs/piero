@@ -5,13 +5,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <winternl.h>
 
 #include "../path/wf_path.h"
+#include "../path/wf_canonical_win.h"
+#include "../fs/wf_fileops_win.h"
 #include "../base/wf_macro.h"
 
 #define LINE_MAX_BYTES 6000u
 #define JOURNAL_MAX_BYTES (16u << 20)
+#define HISTORY_SCAN_BYTES (2u * JOURNAL_MAX_BYTES)
 static const char receipt_header[] = "PIERO-COPY-RECEIPTS 2\n";
+static uint64_t history_scanned;
 
 struct WfCopyJournal
 {
@@ -152,7 +157,8 @@ static bool receipt_valid(const char *s, size_t n)
 }
 
 /* Only the known headerless receipt syntax is eligible for archival. */
-static bool inspect_legacy(HANDLE file, WfCopyJournalInfo *out)
+static bool inspect_legacy(
+        HANDLE file, WfCopyJournalInfo *out, WfLegacyPending visit, void *ctx)
 {
 	LARGE_INTEGER zero = {0};
 	DWORD bytes = (DWORD)out->bytes, got = 0;
@@ -195,7 +201,8 @@ static bool inspect_legacy(HANDLE file, WfCopyJournalInfo *out)
 		}
 		if (p == end) {
 			WfLegacyJournalReport report;
-			if (!wf_cj_legacy_analyze(data, bytes, &report)) {
+			if (!wf_cj_legacy_pending(
+			            data, bytes, &report, visit, ctx)) {
 				SetLastError(ERROR_NOT_ENOUGH_MEMORY);
 				ok = false;
 			} else {
@@ -207,6 +214,9 @@ static bool inspect_legacy(HANDLE file, WfCopyJournalInfo *out)
 				if (report.complete_proven) {
 					out->format = WF_CJ_LEGACY_COMPLETE;
 				}
+				if (report.unmatched) {
+					out->error = ERROR_BAD_FORMAT;
+				}
 			}
 		}
 	}
@@ -217,7 +227,8 @@ static bool inspect_legacy(HANDLE file, WfCopyJournalInfo *out)
 }
 
 /* The lock is held by the caller. No paths in the contents are opened. */
-static bool inspect_handle(HANDLE file, WfCopyJournalInfo *out)
+static bool inspect_handle_history(
+        HANDLE file, WfCopyJournalInfo *out, WfLegacyPending visit, void *ctx)
 {
 	LARGE_INTEGER zero = {0};
 	char header[sizeof receipt_header - 1], buffer[4096],
@@ -226,6 +237,13 @@ static bool inspect_handle(HANDLE file, WfCopyJournalInfo *out)
 	size_t length = 0;
 	if (!journal_size(file, &out->bytes)) {
 		return false;
+	}
+	if (visit) {
+		if (out->bytes > HISTORY_SCAN_BYTES - history_scanned) {
+			SetLastError(ERROR_FILE_TOO_LARGE);
+			return false;
+		}
+		history_scanned += out->bytes;
 	}
 	out->format = WF_CJ_EMPTY;
 	if (!out->bytes) {
@@ -238,7 +256,7 @@ static bool inspect_handle(HANDLE file, WfCopyJournalInfo *out)
 	if (got != sizeof header ||
 	        memcmp(header, receipt_header, sizeof header)) {
 		out->format = WF_CJ_LEGACY;
-		return inspect_legacy(file, out);
+		return inspect_legacy(file, out, visit, ctx);
 	}
 	out->format = WF_CJ_RECEIPTS;
 	uint64_t consumed = got;
@@ -281,7 +299,13 @@ invalid:
 	return false;
 }
 
-bool wf_cj_inspect(const wchar_t *path, WfCopyJournalInfo *out)
+static bool inspect_handle(HANDLE file, WfCopyJournalInfo *out)
+{
+	return inspect_handle_history(file, out, NULL, NULL);
+}
+
+static bool inspect(
+        const wchar_t *path, WfCopyJournalInfo *out, WfLegacyPending visit)
 {
 	WfCopyJournalInfo local = {0};
 	wchar_t *extended = NULL;
@@ -307,8 +331,8 @@ bool wf_cj_inspect(const wchar_t *path, WfCopyJournalInfo *out)
 		return open_error == ERROR_FILE_NOT_FOUND;
 	}
 	bool locked = journal_lock(file);
-	bool ok = locked && inspect_handle(file, out);
-	DWORD error = ok ? 0 : GetLastError();
+	bool ok = locked && inspect_handle_history(file, out, visit, NULL);
+	DWORD error = ok ? out->error : GetLastError();
 	if (locked && !journal_unlock(file) && ok) {
 		error = GetLastError();
 		ok = false;
@@ -321,15 +345,20 @@ bool wf_cj_inspect(const wchar_t *path, WfCopyJournalInfo *out)
 	return ok;
 }
 
-bool wf_cj_archive_completed(const wchar_t *path, DWORD *error)
+bool wf_cj_inspect(const wchar_t *path, WfCopyJournalInfo *out)
+{
+	return inspect(path, out, NULL);
+}
+
+static bool archive(const wchar_t *path, bool completed_only, DWORD *error)
 {
 	static const wchar_t suffix[] = L".legacy.bak";
 	wchar_t *extended = NULL, *leaf;
 	HANDLE parent = INVALID_HANDLE_VALUE, file = INVALID_HANDLE_VALUE;
-	FILE_RENAME_INFO *target = NULL;
+	wchar_t *target = NULL;
 	FILE_ATTRIBUTE_TAG_INFO attrs;
 	WfCopyJournalInfo info = {0};
-	size_t n, tail, bytes;
+	size_t n, cap;
 	bool ok = false;
 
 	*error = ERROR_INVALID_NAME;
@@ -358,30 +387,47 @@ bool wf_cj_archive_completed(const wchar_t *path, DWORD *error)
 	file = CreateFileW(extended, GENERIC_READ | DELETE, FILE_SHARE_READ,
 	        NULL, OPEN_EXISTING,
 	        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, NULL);
-	if (file == INVALID_HANDLE_VALUE || !inspect_handle(file, &info)) {
+	if (file == INVALID_HANDLE_VALUE) {
 		goto os_error;
 	}
-	if (info.format != WF_CJ_LEGACY_COMPLETE) {
+	if (!inspect_handle(file, &info)) {
+		DWORD classify_error = GetLastError();
+		if (completed_only ||
+		        (classify_error != ERROR_BAD_FORMAT &&
+		                classify_error != ERROR_FILE_TOO_LARGE)) {
+			goto os_error;
+		}
+	}
+	if ((completed_only && info.format != WF_CJ_LEGACY_COMPLETE) ||
+	        info.format == WF_CJ_EMPTY || info.format == WF_CJ_RECEIPTS) {
 		*error = ERROR_BAD_FORMAT;
 		goto done;
 	}
 	n = wcslen(extended);
-	tail = WF_ARRAY_LEN(suffix) - 1;
-	bytes = (n + tail) * sizeof(wchar_t);
-	target = calloc(1, sizeof *target + bytes);
+	cap = n + WF_ARRAY_LEN(suffix) + 4;
+	target = calloc(cap, sizeof *target);
 	if (!target) {
 		*error = ERROR_NOT_ENOUGH_MEMORY;
 		goto done;
 	}
-	target->FileNameLength = (DWORD)bytes;
-	memcpy(target->FileName, extended, n * sizeof(wchar_t));
-	memcpy(target->FileName + n, suffix, tail * sizeof(wchar_t));
-	if (!SetFileInformationByHandle(file, FileRenameInfo, target,
-	            (DWORD)(sizeof *target + bytes))) {
-		goto os_error;
+	for (unsigned i = 0; i < 100; i++) {
+		if (i == 0) {
+			swprintf(target, cap, L"%ls%ls", extended, suffix);
+		} else {
+			swprintf(
+			        target, cap, L"%ls.legacy.%u.bak", extended, i);
+		}
+		if (wf_file_rename_noclobber(file, target, error)) {
+			ok = true;
+			*error = 0;
+			break;
+		}
+		if (completed_only ||
+		        (*error != ERROR_ALREADY_EXISTS &&
+		                *error != ERROR_FILE_EXISTS)) {
+			break;
+		}
 	}
-	ok = true;
-	*error = 0;
 	goto done;
 os_error:
 	*error = GetLastError();
@@ -395,6 +441,339 @@ done:
 	free(target);
 	free(extended);
 	return ok;
+}
+
+bool wf_cj_archive_completed(const wchar_t *path, DWORD *error)
+{
+	return archive(path, true, error);
+}
+
+bool wf_cj_prepare(const wchar_t *path, DWORD *error)
+{
+	for (unsigned i = 0; i < 32; i++) {
+		WfCopyJournalInfo info;
+		bool inspected = wf_cj_inspect(path, &info);
+
+		*error = info.error;
+		if (inspected &&
+		        (info.format == WF_CJ_MISSING ||
+		                info.format == WF_CJ_EMPTY ||
+		                info.format == WF_CJ_RECEIPTS)) {
+			return true;
+		}
+		if (info.format == WF_CJ_LEGACY ||
+		        info.format == WF_CJ_LEGACY_COMPLETE ||
+		        info.format == WF_CJ_INVALID ||
+		        *error == ERROR_FILE_TOO_LARGE) {
+			if (archive(path, false, error)) {
+				return true;
+			}
+		}
+		if (*error != ERROR_SHARING_VIOLATION &&
+		        *error != ERROR_LOCK_VIOLATION &&
+		        *error != ERROR_FILE_NOT_FOUND &&
+		        *error != ERROR_BAD_FORMAT) {
+			break;
+		}
+		Sleep(10);
+	}
+	return false;
+}
+
+/* shortcut: bounded startup snapshot, widen only with a recovery index. */
+#define HISTORY_MAX 256u
+static struct
+{
+	struct
+	{
+		wchar_t *path;
+		FILE_ID_INFO id;
+		bool has_id;
+	} items[HISTORY_MAX];
+	size_t n;
+	bool uncertain;
+} history;
+
+void wf_cj_history_uncertain(void)
+{
+	history.uncertain = true;
+}
+
+typedef NTSTATUS(NTAPI *HistoryNtOpen)(PHANDLE,
+        ACCESS_MASK,
+        POBJECT_ATTRIBUTES,
+        PIO_STATUS_BLOCK,
+        ULONG,
+        ULONG);
+typedef ULONG(WINAPI *HistoryNtError)(NTSTATUS);
+
+static HANDLE history_open(const wchar_t *name, DWORD *error)
+{
+	HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+	FARPROC open_proc, error_proc;
+	HistoryNtOpen open_nt;
+	HistoryNtError translate;
+	OBJECT_ATTRIBUTES attrs = {0};
+	UNICODE_STRING view;
+	IO_STATUS_BLOCK io;
+	HANDLE file;
+	size_t units = wcslen(name);
+
+	*error = ERROR_NOT_SUPPORTED;
+	if (!nt || units > USHRT_MAX / sizeof(wchar_t) ||
+	        !(open_proc = GetProcAddress(nt, "NtOpenFile")) ||
+	        !(error_proc = GetProcAddress(nt, "RtlNtStatusToDosError"))) {
+		return INVALID_HANDLE_VALUE;
+	}
+	_Static_assert(sizeof open_nt == sizeof open_proc &&
+	                sizeof translate == sizeof error_proc,
+	        "function pointers share one representation on Windows");
+	memcpy(&open_nt, &open_proc, sizeof open_nt);
+	memcpy(&translate, &error_proc, sizeof translate);
+	view.Length = (USHORT)(units * sizeof(wchar_t));
+	view.MaximumLength = view.Length;
+	view.Buffer = (PWSTR)(uintptr_t)name;
+	attrs.Length = sizeof attrs;
+	attrs.ObjectName = &view;
+	/* OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE. */
+	attrs.Attributes = 0x1040;
+	NTSTATUS status =
+	        open_nt(&file, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &attrs, &io,
+	                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+	                FILE_SYNCHRONOUS_IO_NONALERT);
+	if (status < 0) {
+		*error = translate(status);
+		return INVALID_HANDLE_VALUE;
+	}
+	return file;
+}
+
+/* Use a local volume device name and refuse all reparses in one open. Receipt
+ * paths cannot trigger network access, including through intermediate links. */
+static wchar_t *history_path(const wchar_t *path)
+{
+	wchar_t *ext = NULL, *native = NULL, *result = NULL, *leaf;
+	wchar_t device[256], drive[] = {0, L':', 0};
+	static const wchar_t prefix[] = L"\\Device\\HarddiskVolume";
+	WfCanonicalPath canonical = {0};
+	HANDLE file = INVALID_HANDLE_VALUE;
+	DWORD error;
+	bool absent = false;
+	size_t cap;
+
+	if (wf_path_to_extended(path, &ext) != WF_OK || wcslen(ext) < 8 ||
+	        wcsncmp(ext, L"\\\\?\\", 4) || ext[5] != L':' ||
+	        ext[6] != L'\\' || wcschr(ext + 7, L':')) {
+		goto done;
+	}
+	drive[0] = ext[4];
+	if (!QueryDosDeviceW(drive, device, WF_ARRAY_LEN(device)) ||
+	        wcsncmp(device, prefix, WF_ARRAY_LEN(prefix) - 1) ||
+	        device[WF_ARRAY_LEN(prefix) - 1] == 0 ||
+	        device[wcsspn(device + WF_ARRAY_LEN(prefix) - 1,
+	                       L"0123456789") +
+	                WF_ARRAY_LEN(prefix) - 1] != 0) {
+		goto done;
+	}
+	cap = wcslen(device) + wcslen(ext + 6) + 1;
+	native = calloc(cap, sizeof *native);
+	if (!native || swprintf(native, cap, L"%ls%ls", device, ext + 6) < 0) {
+		goto done;
+	}
+	leaf = wcsrchr(native, L'\\');
+	if (!leaf || !leaf[1]) {
+		goto done;
+	}
+	file = history_open(native, &error);
+	if (file == INVALID_HANDLE_VALUE && error == ERROR_FILE_NOT_FOUND) {
+		*leaf = L'\0';
+		file = history_open(native, &error);
+		absent = true;
+	}
+	if (file != INVALID_HANDLE_VALUE &&
+	        wf_canonical_from_handle_weak_ok(file, &canonical, &error)) {
+		if (absent) {
+			(void)wf_path_join(canonical.path, leaf + 1, &result);
+		} else {
+			result = canonical.path;
+			canonical.path = NULL;
+		}
+	}
+done:
+	if (file != INVALID_HANDLE_VALUE) {
+		CloseHandle(file);
+	}
+	wf_canonical_free(&canonical);
+	free(native);
+	free(ext);
+	return result;
+}
+
+static unsigned hex_digit(char c)
+{
+	return (unsigned)(c <= '9' ? c - '0' : (c | 32) - 'a' + 10);
+}
+
+static void reserve(const char *path, size_t n, const char *id, bool has_id)
+{
+	char bytes[LINE_MAX_BYTES];
+	wchar_t decoded[LINE_MAX_BYTES];
+	size_t len = 0;
+
+	if (!n || n >= sizeof bytes || history.n == HISTORY_MAX) {
+		wf_cj_history_uncertain();
+		return;
+	}
+	for (size_t i = 0; i < n; i++) {
+		if (path[i] == '%') {
+			if (n - i < 3) {
+				wf_cj_history_uncertain();
+				return;
+			}
+			bytes[len++] = (char)(hex_digit(path[i + 1]) * 16 +
+			        hex_digit(path[i + 2]));
+			i += 2;
+		} else {
+			bytes[len++] = path[i];
+		}
+	}
+	int used = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes,
+	        (int)len, decoded, WF_ARRAY_LEN(decoded) - 1);
+	if (!used || memchr(bytes, 0, len)) {
+		wf_cj_history_uncertain();
+		return;
+	}
+	decoded[used] = 0;
+	/* Extended paths do not normalize dot components. Never infer a scope
+	 * from an ambiguous or non-local receipt name. */
+	if (wcschr(decoded, L'/') || wcsstr(decoded, L"\\.\\") ||
+	        wcsstr(decoded, L"\\..\\") || decoded[used - 1] == L'.' ||
+	        decoded[used - 1] == L' ') {
+		wf_cj_history_uncertain();
+		return;
+	}
+	size_t at = history.n++;
+	history.items[at].path = history_path(decoded);
+	history.items[at].has_id = has_id;
+	if (!history.items[at].path) {
+		wf_cj_history_uncertain();
+	}
+	if (has_id) {
+		FILE_ID_INFO *file = &history.items[at].id;
+		file->VolumeSerialNumber = strtoull(id, NULL, 16);
+		for (size_t i = 0; i < sizeof file->FileId.Identifier; i++) {
+			file->FileId.Identifier[i] =
+			        (BYTE)(hex_digit(id[17 + i * 2]) * 16 +
+			                hex_digit(id[18 + i * 2]));
+		}
+	}
+}
+
+static void pending(
+        void *ctx, char kind, const char *id, const char *path, size_t n)
+{
+	(void)ctx;
+	if (kind == 'A') {
+		const char *bar = memchr(path, '|', n);
+		size_t before = (size_t)(bar - path);
+		reserve(path, before, id, true);
+		reserve(bar + 1, n - before - 1, id, true);
+	} else {
+		reserve(path, n, id, kind == 'C');
+	}
+}
+
+static void load_history(const wchar_t *path, WfCopyJournalInfo *out)
+{
+	WfCopyJournalInfo info;
+	bool ok = inspect(path, &info, pending);
+
+	if (ok && info.format == WF_CJ_MISSING) {
+		return;
+	}
+	if (info.format == WF_CJ_LEGACY && !info.legacy_unresolved &&
+	        !info.error) {
+		info.format = WF_CJ_INVALID;
+		info.error = ERROR_BAD_FORMAT;
+	}
+	if (!ok || info.error) {
+		wf_cj_history_uncertain();
+	}
+	if (info.format != WF_CJ_EMPTY &&
+	        (info.format != WF_CJ_RECEIPTS || !ok)) {
+		if (!out->error &&
+		        (info.error || out->format != WF_CJ_LEGACY)) {
+			out->format = info.format;
+			out->error = info.error;
+		}
+		out->legacy_unresolved += info.legacy_unresolved;
+	}
+}
+
+void wf_cj_history_load(
+        const wchar_t *path, bool archives, WfCopyJournalInfo *out)
+{
+	wchar_t *name;
+	size_t cap = wcslen(path) + 24;
+	*out = (WfCopyJournalInfo){0};
+	if (!archives) {
+		load_history(path, out);
+		return;
+	}
+	name = calloc(cap, sizeof *name);
+	if (!name) {
+		wf_cj_history_uncertain();
+		out->format = WF_CJ_UNAVAILABLE;
+		out->error = ERROR_NOT_ENOUGH_MEMORY;
+		return;
+	}
+	for (unsigned i = 0; i < 100; i++) {
+		if (i == 0) {
+			swprintf(name, cap, L"%ls.legacy.bak", path);
+		} else {
+			swprintf(name, cap, L"%ls.legacy.%u.bak", path, i);
+		}
+		load_history(name, out);
+	}
+	free(name);
+}
+
+bool wf_cj_history_conflicts(
+        const wchar_t *path, const FILE_ID_INFO *id, bool replacing)
+{
+	if (replacing && history.uncertain) {
+		return true;
+	}
+	if (!history.n) {
+		return false;
+	}
+	wchar_t *candidate = history_path(path);
+	if (!candidate) {
+		return true;
+	}
+	bool conflict = false;
+	for (size_t i = 0; i < history.n && !conflict; i++) {
+		const wchar_t *saved = history.items[i].path;
+		if (id && history.items[i].has_id &&
+		        id->VolumeSerialNumber ==
+		                history.items[i].id.VolumeSerialNumber &&
+		        !memcmp(&id->FileId, &history.items[i].id.FileId,
+		                sizeof id->FileId)) {
+			conflict = true;
+		} else if (saved) {
+			size_t a = wcslen(candidate), b = wcslen(saved);
+			size_t common = a < b ? a : b;
+			conflict = CSTR_EQUAL ==
+			                CompareStringOrdinal(candidate,
+			                        (int)common, saved, (int)common,
+			                        TRUE) &&
+			        (a == b ||
+			                (a < b ? saved[a] : candidate[b]) ==
+			                        L'\\');
+		}
+	}
+	free(candidate);
+	return conflict;
 }
 
 WfCopyJournal *wf_cj_open_why(
@@ -444,6 +823,13 @@ WfCopyJournal *wf_cj_open_why(
 		goto fail;
 	}
 	locked = journal_lock(j->file);
+	for (unsigned i = 0; !locked && i < 16; i++) {
+		if (GetLastError() != ERROR_LOCK_VIOLATION) {
+			break;
+		}
+		Sleep(10);
+		locked = journal_lock(j->file);
+	}
 	if (!locked) {
 		reason = WF_CJ_OPEN_LOCK;
 		failed = GetLastError();

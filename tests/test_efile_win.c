@@ -958,13 +958,6 @@ static void a_refused_save_says_what_refused_it(void)
 	track(L"why.txt");
 	l = load(L"why.txt", NULL);
 
-	/* the gate: an old or damaged record is kept, replacing saves are locked */
-	wf_efile_set_journal_unavailable(WF_EFJ_FORMAT, 0);
-	r = save_over(L"why.txt", &l.stamp, "new text", utf8, false);
-	CHECK(WF_SV_UNSAFE == r.verdict && 0 == r.error);
-	CHECK(r.reason && strstr(r.reason, "old or unknown operation history"));
-	CHECK(has_content(path, "original", 8) && 0 == temporaries());
-
 	/* failures keep their own error */
 	wf_efile_set_journal_unavailable(WF_EFJ_NO_STATE, ERROR_PATH_NOT_FOUND);
 	r = save_over(L"why.txt", &l.stamp, "new text", utf8, false);
@@ -991,8 +984,9 @@ static void a_refused_save_says_what_refused_it(void)
 	track(L"why-legacy.txt");
 	wf_efile_set_journal(jp);
 	r = save_over(L"why.txt", &l.stamp, "new text", utf8, false);
-	CHECK(WF_SV_UNSAFE == r.verdict && 0 == r.error);
-	CHECK(r.reason && strstr(r.reason, "old or unknown operation history"));
+	CHECK(WF_SV_IO == r.verdict);
+	CHECK(r.reason &&
+	        strstr(r.reason, "could not be opened for recording"));
 	CHECK(has_content(jp, legacy_record, sizeof legacy_record - 1));
 	CHECK(has_content(path, "original", 8) && 0 == temporaries());
 
@@ -1414,6 +1408,71 @@ static void crash_save(void)
 	}
 }
 
+static void history_reserves_only_pending_names(void)
+{
+	WfEncoding enc = {WF_ENC_UTF8, 0};
+	WfCopyJournalInfo info;
+	wchar_t active[1100], target[1100], backup[1100], other[1100],
+	        alias[1100];
+	char target_utf8[3072], backup_utf8[3072], receipt[6200];
+	DWORD error;
+	WfSaveResult result;
+
+	path_of(L"history.txt", active);
+	path_of(L"old-target.txt", target);
+	path_of(L"old-target.txt~", backup);
+	path_of(L"other-target.txt", other);
+	path_of(L"new-name.txt", alias);
+	CHECK(write_raw(target, "old", 3) && write_raw(other, "other", 5));
+	track(L"old-target.txt");
+	track(L"other-target.txt");
+	CHECK(WideCharToMultiByte(CP_UTF8, 0, target, -1, target_utf8,
+	              sizeof target_utf8, NULL, NULL) > 0);
+	CHECK(WideCharToMultiByte(CP_UTF8, 0, backup, -1, backup_utf8,
+	              sizeof backup_utf8, NULL, NULL) > 0);
+	int n = snprintf(receipt, sizeof receipt,
+	        "A 100 1 0000000000000000:00000000000000000000000000000000 "
+		"%s|%s\n",
+	        target_utf8, backup_utf8);
+	CHECK(n > 0 && write_raw(active, receipt, (DWORD)n));
+	CHECK(wf_cj_prepare(active, &error));
+	track(L"history.txt.legacy.bak");
+	wf_cj_history_load(active, true, &info);
+	CHECK(info.legacy_unresolved == 1);
+	wf_efile_set_journal(active);
+	WfLoaded pending = load(L"old-target.txt", NULL);
+	WfLoaded unrelated = load(L"other-target.txt", NULL);
+	result =
+	        save_over(L"old-target.txt", &pending.stamp, "new", enc, false);
+	CHECK(result.verdict == WF_SV_RECOVERY &&
+	        has_content(target, "old", 3));
+	CHECK(WF_OK == wf_efile_save_new(backup, "new", 3, enc, &result) &&
+	        result.verdict == WF_SV_UNSAFE);
+	result = save_over(
+	        L"other-target.txt", &unrelated.stamp, "new", enc, false);
+	if (result.verdict != WF_SV_OK) {
+		printf("unrelated save refused: verdict=%d error=%lu "
+		       "reason=%s\n",
+		        result.verdict, result.error,
+		        result.reason ? result.reason : "-");
+	}
+	CHECK(result.verdict == WF_SV_OK && has_content(other, "new", 3));
+	CHECK(wf_cj_inspect(active, &info) && info.format == WF_CJ_RECEIPTS &&
+	        info.records > 0);
+	track(L"history.txt");
+	wf_efile_loaded_free(&unrelated);
+	unrelated = load(L"other-target.txt", NULL);
+	wf_cj_history_uncertain();
+	result = save_over(
+	        L"other-target.txt", &unrelated.stamp, "again", enc, false);
+	CHECK(result.verdict == WF_SV_RECOVERY && has_content(other, "new", 3));
+	CHECK(WF_OK == wf_efile_save_new(alias, "again", 5, enc, &result) &&
+	        result.verdict == WF_SV_OK && has_content(alias, "again", 5));
+	track(L"new-name.txt");
+	wf_efile_loaded_free(&pending);
+	wf_efile_loaded_free(&unrelated);
+}
+
 int wmain(int argc, wchar_t **argv)
 {
 	if (argc == 5 && !wcscmp(argv[1], L"--crash-child")) {
@@ -1454,6 +1513,7 @@ int wmain(int argc, wchar_t **argv)
 	a_symbolic_link_is_not_opened();
 	a_save_that_dies_between_the_renames_does_not_lose_the_original();
 	a_hint_of_an_outside_change_reads_attributes_only();
+	history_reserves_only_pending_names();
 	CHECK(0 == p0_lab_close(&lab, 0 != wf_test_failures));
 	return TEST_RESULT();
 }

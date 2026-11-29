@@ -19,12 +19,10 @@ New-Item -ItemType Directory -Path $root|Out-Null
 $host_exe=Join-Path $buildRoot 'p0_conpty_host.exe'
 if(!(Test-Path -LiteralPath $host_exe)){throw 'p0_conpty_host.exe is not built'}
 $mutants=@(
- @{name='gate_removed';file='src/main.c';only='gate_unresolved_record';old='if (WF_STATE_BOTH == kind && wf_main_old_state_blocks()) {';new='if (0 && WF_STATE_BOTH == kind && wf_main_old_state_blocks()) {'},
- @{name='gate_does_not_stop';file='src/main.c';only='gate_unresolved_record';old='lp->copy_off = MSG_COPY_SAFETY_BLOCKED; goto done; } if (!wf_cj_inspect(journal, &lp->copy_recovery) ||';new='lp->copy_off = MSG_COPY_SAFETY_BLOCKED; } if (!wf_cj_inspect(journal, &lp->copy_recovery) ||'},
- @{name='gate_judges_nothing';file='src/main_recovery.c';only='gate_unresolved_record';old='return !look_old_state(&r) || wf_state_report_blocks(&r);';new='return !look_old_state(&r) && wf_state_report_blocks(&r);'},
- @{name='unresolved_record_not_blocking';file='src/recovery/wf_old_state.c';only='gate_unresolved_record';old='return r->unresolved || r->store_unknown || r->limit || r->copy_legacy ||';new='return r->store_unknown || r->limit || r->copy_legacy ||'},
- @{name='unreadable_record_not_blocking';file='src/recovery/wf_old_state.c';only='gate_bad_record_name';old='return r->unresolved || r->store_unknown || r->limit || r->copy_legacy ||';new='return r->unresolved || r->limit || r->copy_legacy ||'},
- @{name='damaged_receipts_not_blocking';file='src/recovery/wf_old_state.c';only='gate_damaged_receipts';old='r->limit || r->copy_legacy ||';new='r->limit ||'},
+ @{name='unknown_history_allows_replacement';file='src/xfer/wf_copyjournal_win.c';only='gate_unresolved_record';old='if (replacing && history.uncertain) {';new='if (replacing && history.uncertain && history.n > HISTORY_MAX) {'},
+ @{name='unknown_history_stops_safe_copy';file='src/main.c';only='gate_unresolved_record';old='st = wf_copyworker_start(&lp->copy, journal);';new='st = WF_E_ACCESS;'},
+ @{name='unreadable_store_not_protected';file='src/main_recovery.c';only='gate_bad_record_name';old='if (r.unresolved || r.store_unknown || r.limit) { wf_cj_history_uncertain(); } if (wf_startup_legacy_path';new='if (0 && (r.unresolved || r.store_unknown || r.limit)) { wf_cj_history_uncertain(); } if (wf_startup_legacy_path'},
+ @{name='damaged_receipts_not_protected';file='src/xfer/wf_copyjournal_win.c';only='gate_damaged_receipts';old='if (!ok || info.error) { wf_cj_history_uncertain();';new='if (!ok || info.error) { (void)0;'},
  @{name='both_folders_use_the_older';file='src/base/wf_state_dir.c';only='select_both';old='*kind = PROBE_FOLDER == old ? WF_STATE_BOTH : WF_STATE_PIERO;';new='*kind = PROBE_FOLDER == old ? WF_STATE_LEGACY : WF_STATE_PIERO;'},
  @{name='recovery_command_ignores_older_store';file='src/main_recovery.c';only='resolve';old='if (WF_RECOVERY_LOOKUP_NONE == got && WF_STATE_BOTH == kind) {';new='if (0 && WF_RECOVERY_LOOKUP_NONE == got && WF_STATE_BOTH == kind) {'},
  @{name='copy_reason_not_given';file='src/main.c';only='select_access_denied';old='wf_app_set_copy_off(&lp->app, lp->copy_off);';new='(void)lp->copy_off;'},

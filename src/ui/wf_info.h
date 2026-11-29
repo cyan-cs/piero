@@ -24,8 +24,8 @@ enum
 	WF_RECOVERY_NOTICE_LEGACY = 1u << 2,
 	WF_RECOVERY_NOTICE_COPY_INVALID = 1u << 3,
 	WF_RECOVERY_NOTICE_LIMIT = 1u << 4,
-	WF_RECOVERY_NOTICE_OLD_FOLDER = 1u
-	        << 5 /* records left in the older folder */
+	WF_RECOVERY_NOTICE_OLD_FOLDER = 1u << 5,
+	WF_RECOVERY_NOTICE_ARCHIVED = 1u << 6
 };
 
 typedef struct

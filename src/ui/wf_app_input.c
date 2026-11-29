@@ -272,6 +272,10 @@ void wf_app_safety_info(const WfApp *app, WfInfo *info)
 	detail[n++] = review ? MSG_SAFETY_REVIEW : MSG_SAFETY_NORMAL;
 	if (!review) {
 		detail[n++] = MSG_SAFETY_NORMAL_DETAIL;
+		if (app->recovery.causes & WF_RECOVERY_NOTICE_ARCHIVED) {
+			detail[n++] = MSG_RECOVERY_LEGACY_DETAIL;
+			detail[n++] = MSG_RECOVERY_PATH_DETAIL;
+		}
 	} else {
 		detail[n++] = app->recovery.unknown
 		        ? MSG_RECOVERY_CHECK_DETAIL

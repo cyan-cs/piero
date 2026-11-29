@@ -150,6 +150,7 @@ const char *wf_copyfail_text(WfCopyFailKind k)
 		       "not a ZIP";
 	case WF_CF_ARCHIVE_CHANGED:
 		return "the archive changed while it was read";
+	case WF_CF_RECOVERY: return "the path may be needed for recovery";
 	}
 	return "failed";
 }

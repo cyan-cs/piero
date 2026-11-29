@@ -445,6 +445,7 @@ const char *wf_app_copyfail_text(WfCopyFailKind k)
 	case WF_CF_EXISTS:            return wf_msg(MSG_JOB_CF_EXISTS);
 	case WF_CF_DEST_CHANGED:      return wf_msg(MSG_JOB_CF_DEST_CHANGED);
 	case WF_CF_DEST_UNSAFE:       return wf_msg(MSG_JOB_CF_DEST_UNSAFE);
+	case WF_CF_RECOVERY:          return wf_msg(MSG_JOB_CF_RECOVERY);
 	case WF_CF_NO_SPACE:          return wf_msg(MSG_JOB_CF_NO_SPACE);
 	case WF_CF_WRITE_FAILED:      return wf_msg(MSG_JOB_CF_WRITE_FAILED);
 	case WF_CF_VERIFY_FAILED:     return wf_msg(MSG_JOB_CF_VERIFY_FAILED);
