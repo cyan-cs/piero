@@ -18,8 +18,9 @@ Build metadata alone does not raise precedence. Prereleases are marked as such
 on GitHub. A failed CI run can be retried by pushing a fix with the same
 unpublished version.
 
-All required CI jobs and all Windows CTest reports must pass. A skipped or
-missing test blocks publication. The package job builds and verifies
+All required CI jobs must pass, and Windows CTest reports must cover every
+registered test. The package job accepts hosted prerequisite skips marked
+`ci-host-optional` and builds and verifies
 `piero-windows-x64.zip` and `piero-Setup-x64.exe` from the same payload.
 Verify install, uninstall, and PATH behavior in a disposable VM as part of the
 [manual checks](manual-verification-procedures.md) for those exact artifacts. Once
@@ -134,7 +135,7 @@ Set `Windows tests (required)` as a required check in branch protection.
 It reconciles all 30 jobs' registered and reported tests and rejects missing
 or duplicate tests, empty groups, mismatched configurations, and unsuccessful
 jobs. Only existing hosted prerequisite tests labelled `ci-host-optional`
-may report SKIP. Their results stay SKIP and still block release qualification.
+may report SKIP. They remain visible as SKIP in the report and the package job can proceed.
 Every `crash-recovery` test must pass. This group checks process termination at
 specific copy, save and journal boundaries; VM power-off is a separate test.
 Use `cmake/ci_test_groups.cmake` to label new tests and keep dependency or

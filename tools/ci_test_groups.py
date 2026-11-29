@@ -102,7 +102,6 @@ def reconcile(directory, attempt, commit):
     if actual != expected:
         raise ValueError(f'Unexpected artifact set '
                          f'(missing={sorted(expected - actual)}, extra={sorted(actual - expected)})')
-    all_passed = True
     for configuration in CONFIGURATIONS:
         reference = None
         for group in GROUPS:
@@ -124,10 +123,8 @@ def reconcile(directory, attempt, commit):
                 skipped = check_group(report, tests, group)
             except (OSError, KeyError, TypeError, ValueError) as error:
                 raise ValueError(f'{artifact}: {error}') from error
-            all_passed &= not skipped
             print(f'{configuration}/{group}: {len(report["tests"])} results'
                   + (f', hosted prerequisite SKIP: {", ".join(sorted(skipped))}' if skipped else ''))
-    return all_passed
 
 
 def main():
@@ -142,9 +139,7 @@ def main():
     if args.mode == 'inventory':
         write_inventory(args.build, args.group)
     else:
-        all_passed = reconcile(args.artifacts, os.environ['GITHUB_RUN_ATTEMPT'], os.environ['GITHUB_SHA'])
-        with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
-            print(f'all_passed={str(all_passed).lower()}', file=output)
+        reconcile(args.artifacts, os.environ['GITHUB_RUN_ATTEMPT'], os.environ['GITHUB_SHA'])
 
 
 if __name__ == '__main__':

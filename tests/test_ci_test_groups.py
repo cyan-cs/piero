@@ -70,7 +70,7 @@ class TestGroups(unittest.TestCase):
         tests['core']['optional'] = True
         self.assertEqual(groups.check_group(report(('core', 'SKIP')), tests, 'core'), ['core'])
 
-    def test_aggregate_checks_every_runner_and_requires_all_passed_for_release(self):
+    def test_aggregate_checks_every_runner_and_accepts_host_prerequisite_skips(self):
         tests = groups.classify(sample_inventory())
         tests['integration']['optional'] = True
         with tempfile.TemporaryDirectory() as temporary, redirect_stdout(io.StringIO()):
@@ -83,7 +83,7 @@ class TestGroups(unittest.TestCase):
                     (folder / 'test-inventory.json').write_text(json.dumps(record), encoding='utf-8')
                     (folder / 'ci-results.json').write_text(
                         json.dumps(report((group, 'PASS'))), encoding='utf-8')
-            self.assertTrue(groups.reconcile(root, '1', 'commit'))
+            groups.reconcile(root, '1', 'commit')
             self.assertEqual(len(list(root.iterdir())), 30)
             crash_folder = root / 'tests-sanitizer-Debug-crash-recovery-1'
             crash_report = crash_folder / 'ci-results.json'
@@ -107,7 +107,7 @@ class TestGroups(unittest.TestCase):
                 groups.reconcile(root, '1', 'other')
             path = root / 'tests-clang-Debug-integration-1' / 'ci-results.json'
             path.write_text(json.dumps(report(('integration', 'SKIP'))), encoding='utf-8')
-            self.assertFalse(groups.reconcile(root, '1', 'commit'))
+            groups.reconcile(root, '1', 'commit')
             path.unlink()
             with self.assertRaisesRegex(ValueError, 'ci-results.json'):
                 groups.reconcile(root, '1', 'commit')

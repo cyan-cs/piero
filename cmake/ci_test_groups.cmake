@@ -129,7 +129,7 @@ wf_label_ci_tests(mutation-state
 )
 
 # These probes require real WSL or an interactive desktop with readable process
-# ancestry. Their SKIP still blocks release qualification.
+# ancestry. Their SKIP is allowed by hosted CI and remains visible in results.
 foreach(test IN ITEMS wsl_real lock lock_rename_e2e lock_copy_e2e
     release_mutations_test_lock state_gate_mutations)
   if(TEST "${test}")
