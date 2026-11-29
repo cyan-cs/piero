@@ -52,7 +52,7 @@ Source: "{#PackageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\LICENSES\*.txt"; DestDir: "{app}\LICENSES"; Flags: ignoreversion
 Source: "{#PackageDir}\languages\*.ini"; DestDir: "{app}\languages"; Flags: ignoreversion
 [Icons]
-Name: "{userprograms}\piero"; Filename: "{app}\piero.exe"; WorkingDir: "{userprofile}"
+Name: "{userprograms}\piero"; Filename: "{app}\piero.exe"; WorkingDir: "{%USERPROFILE|{localappdata}}"
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var Entry: TFindRec;
