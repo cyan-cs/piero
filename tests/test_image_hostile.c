@@ -8,6 +8,7 @@
 #include <wincodec.h>
 
 #include "preview/wf_decode_win.h"
+#include "preview/wf_image_check.h"
 #include "wf_imgfix.h"
 #include "wf_test.h"
 
@@ -163,6 +164,7 @@ static void png_with_a_broken_header_is_refused(void)
 		p[30] = (uint8_t)(crc >> 16);
 		p[31] = (uint8_t)(crc >> 8);
 		p[32] = (uint8_t)crc;
+		CHECK(!wf_png_structure_ok(p, base_n, NULL));
 		must_refuse(p, base_n, c[i].what);
 		free(p);
 	}
@@ -209,6 +211,179 @@ static void put_le16(FixBuf *b, unsigned v)
 {
 	fix_put8(b, v & 255);
 	fix_put8(b, v >> 8);
+}
+
+enum
+{
+	TIFF_IFD = 8,
+	TIFF_ENTRIES = 9,
+	TIFF_IFD_SIZE = 2 + TIFF_ENTRIES * 12 + 4
+};
+
+static void tiff_put(FixBuf *b, uint32_t v, unsigned width, bool big)
+{
+	uint8_t bytes[4];
+
+	for (unsigned i = 0; i < width; i++) {
+		bytes[big ? width - i - 1 : i] = (uint8_t)(v >> (8 * i));
+	}
+	fix_put(b, bytes, width);
+}
+
+static FixBuf tiff_fixture(bool big, uint16_t compression, unsigned pages)
+{
+	FixBuf b = {0};
+	const uint8_t pixels[3] = {1, 25, 200}; /* PackBits literal run */
+	unsigned length = compression == 32773 ? 3 : 2;
+
+	fix_put(&b, big ? "MM\0*" : "II*\0", 4);
+	tiff_put(&b, TIFF_IFD, 4, big);
+	for (unsigned i = 0; i < pages; i++) {
+		const uint16_t tags[] = {
+		        256, 257, 258, 259, 262, 273, 277, 278, 279};
+		const uint32_t values[] = {2, 1, 8, compression, 1,
+		        TIFF_IFD + pages * TIFF_IFD_SIZE + i * length, 1, 1,
+		        length};
+
+		tiff_put(&b, TIFF_ENTRIES, 2, big);
+		for (unsigned j = 0; j < TIFF_ENTRIES; j++) {
+			unsigned width =
+			        j == 0 || j == 1 || j == 5 || j == 7 || j == 8
+			        ? 4
+			        : 2;
+			tiff_put(&b, tags[j], 2, big);
+			tiff_put(&b, width == 4 ? 4 : 3, 2, big);
+			tiff_put(&b, 1, 4, big);
+			tiff_put(&b, values[j], width, big);
+			if (width == 2) {
+				tiff_put(&b, 0, 2, big);
+			}
+		}
+		tiff_put(&b,
+		        i + 1 < pages ? TIFF_IFD + (i + 1) * TIFF_IFD_SIZE : 0,
+		        4, big);
+	}
+	for (unsigned i = 0; i < pages; i++) {
+		fix_put(&b, pixels + 3 - length, length);
+	}
+	return b;
+}
+
+static void tiff_structure_cases(void)
+{
+	FixBuf b = tiff_fixture(false, 1, 2);
+	const size_t end = TIFF_IFD + TIFF_IFD_SIZE - 4;
+	const size_t strip_bytes = TIFF_IFD + 2 + 8 * 12 + 8;
+	const size_t width = TIFF_IFD + 2 + 8;
+
+	CHECK(WF_TIFF_OK == wf_tiff_check(b.p, b.n, WF_DECODE_SOURCE_PIXELS));
+	CHECK(WF_TIFF_CORRUPT ==
+	        wf_tiff_check(b.p, TIFF_IFD + 2, WF_DECODE_SOURCE_PIXELS));
+	b.p[4] = 255; /* first IFD outside the file */
+	CHECK(WF_TIFF_CORRUPT ==
+	        wf_tiff_check(b.p, b.n, WF_DECODE_SOURCE_PIXELS));
+	b.p[4] = TIFF_IFD;
+	b.p[end + TIFF_IFD_SIZE] = TIFF_IFD; /* two-directory cycle */
+	CHECK(WF_TIFF_CORRUPT ==
+	        wf_tiff_check(b.p, b.n, WF_DECODE_SOURCE_PIXELS));
+	b.p[end + TIFF_IFD_SIZE] = 0;
+	b.p[strip_bytes] = 16; /* offset in range, payload extends past EOF */
+	CHECK(WF_TIFF_CORRUPT ==
+	        wf_tiff_check(b.p, b.n, WF_DECODE_SOURCE_PIXELS));
+	/* The same range rule applies to tiles. */
+	const size_t offset_tag = TIFF_IFD + 2 + 5 * 12;
+	const size_t length_tag = TIFF_IFD + 2 + 8 * 12;
+	b.p[offset_tag] = 68;
+	b.p[length_tag] = 69;
+	CHECK(WF_TIFF_CORRUPT ==
+	        wf_tiff_check(b.p, b.n, WF_DECODE_SOURCE_PIXELS));
+	b.p[offset_tag] = 17;
+	b.p[length_tag] = 23;
+	b.p[strip_bytes] = 2;
+	b.p[offset_tag + 4] = 255; /* out-of-line array extends past EOF */
+	CHECK(WF_TIFF_CORRUPT ==
+	        wf_tiff_check(b.p, b.n, WF_DECODE_SOURCE_PIXELS));
+	b.p[offset_tag + 4] = 1;
+	memset(b.p + width, 255, 4);
+	CHECK(WF_TIFF_TOO_LARGE ==
+	        wf_tiff_check(b.p, b.n, WF_DECODE_SOURCE_PIXELS));
+	free(b.p);
+}
+
+static void tiff_previews(void)
+{
+	for (unsigned big = 0; big < 2; big++) {
+		for (unsigned packed = 0; packed < 2; packed++) {
+			FixBuf b =
+			        tiff_fixture(big != 0, packed ? 32773 : 1, 2);
+			WfPixmap *pm = NULL;
+			WfDecodeInfo info;
+
+			CHECK(WF_TIFF_OK ==
+			        wf_tiff_check(
+			                b.p, b.n, WF_DECODE_SOURCE_PIXELS));
+			CHECK(WF_DSTAT_OK ==
+			        wf_decode_image(
+			                b.p, b.n, BOX_W, BOX_H, &pm, &info));
+			CHECK(pm && pm->w == 2 && pm->h == 1 &&
+			        info.src_w == 2 && info.src_h == 1);
+			wf_pixmap_free(pm);
+			free(b.p);
+		}
+	}
+}
+
+static void hostile_tiff(unsigned repetitions)
+{
+	static const struct
+	{
+		unsigned tag, type;
+		uint32_t value;
+	} e[] = {{256, 4, 0xFFFFFFFFu}, {257, 4, 0xFFFFFFFFu}, {258, 3, 8},
+	        {259, 3, 1}, {262, 3, 1}, {273, 4, 0x7FFFFFF0u}, {277, 3, 1},
+	        {278, 4, 0xFFFFFFFFu}, {279, 4, 0xFFFFFFFFu}};
+	FixBuf b = {0};
+	DWORD handles_before = 0, handles_after = 0;
+	LARGE_INTEGER freq = {0}, start = {0}, end = {0};
+
+	fix_put(&b, "II*\0", 4);
+	fix_le32(&b, TIFF_IFD);
+	put_le16(&b, TIFF_ENTRIES);
+	for (size_t i = 0; i < sizeof e / sizeof *e; i++) {
+		put_le16(&b, e[i].tag);
+		put_le16(&b, e[i].type);
+		fix_le32(&b, 1);
+		fix_le32(&b, e[i].value);
+	}
+	fix_le32(&b, TIFF_IFD);
+	if (repetitions > 1) {
+		for (unsigned i = 0; i < repetitions; i++) {
+			CHECK(WF_DSTAT_TOO_LARGE ==
+			        decode(b.p, b.n, "TIFF benchmark warm-up"));
+		}
+		CHECK(GetProcessHandleCount(
+		        GetCurrentProcess(), &handles_before));
+		QueryPerformanceFrequency(&freq);
+		QueryPerformanceCounter(&start);
+	}
+	for (unsigned i = 0; i < repetitions; i++) {
+		CHECK(WF_DSTAT_TOO_LARGE ==
+		        decode(b.p, b.n,
+		                "tiff 2^32-1 square, strip outside, IFD loop"));
+	}
+	if (repetitions > 1) {
+		QueryPerformanceCounter(&end);
+		CHECK(GetProcessHandleCount(
+		        GetCurrentProcess(), &handles_after));
+		/* Windows can add one process startup handle asynchronously.
+		 * Across this batch, per-decode handle growth is still a failure. */
+		CHECK(handles_after <= handles_before + 1);
+		printf("TIFF status=TOO_LARGE mean_us=%.3f handles=%lu->%lu\n",
+		        1e6 * (double)(end.QuadPart - start.QuadPart) /
+		                (double)freq.QuadPart / repetitions,
+		        handles_before, handles_after);
+	}
+	free(b.p);
 }
 
 static void bitmaps_that_lie_are_refused(void)
@@ -265,7 +440,7 @@ static void bitmaps_that_lie_are_refused(void)
 	}
 }
 
-static void gif_jpeg_and_tiff_that_lie_are_refused(void)
+static void gif_jpeg_and_ico_that_lie_are_refused(void)
 {
 	/* GIF: a 65535 x 65535 screen and image with one empty block of data */
 	{
@@ -303,33 +478,6 @@ static void gif_jpeg_and_tiff_that_lie_are_refused(void)
 		fix_put(&b, "\0\0\0\0", 4);
 		fix_put(&b, "\xFF\xD9", 2);
 		must_refuse(b.p, b.n, "jpeg 65535 square, no tables");
-		free(b.p);
-	}
-	/* TIFF: dimensions 2^32-1, a strip far outside the file, and an IFD that
-	 * is its own next IFD */
-	{
-		FixBuf b = {0};
-		static const struct
-		{
-			unsigned tag, type;
-			uint32_t count, value;
-		} e[] = {{256, 4, 1, 0xFFFFFFFFu}, {257, 4, 1, 0xFFFFFFFFu},
-		        {258, 3, 1, 8}, {259, 3, 1, 1}, {262, 3, 1, 1},
-		        {273, 4, 1, 0x7FFFFFF0u}, {277, 3, 1, 1},
-		        {278, 4, 1, 0xFFFFFFFFu}, {279, 4, 1, 0xFFFFFFFFu}};
-
-		fix_put(&b, "II*\0", 4);
-		fix_le32(&b, 8);
-		put_le16(&b, (unsigned)(sizeof e / sizeof *e));
-		for (size_t i = 0; i < sizeof e / sizeof *e; i++) {
-			put_le16(&b, e[i].tag);
-			put_le16(&b, e[i].type);
-			fix_le32(&b, e[i].count);
-			fix_le32(&b, e[i].value);
-		}
-		fix_le32(&b, 8); /* next IFD: itself */
-		must_refuse(b.p, b.n,
-		        "tiff 2^32-1 square, strip outside, IFD loop");
 		free(b.p);
 	}
 	/* an ICO whose one image is a 65535-pixel-wide PNG claim */
@@ -398,7 +546,8 @@ typedef struct
 	size_t n;
 } Blob;
 
-static Blob wic_encode(const GUID *container, UINT w, UINT h, int alpha)
+static Blob wic_encode(
+        const GUID *container, UINT w, UINT h, int alpha, BYTE compression)
 {
 	Blob blob = {NULL, 0};
 	IWICImagingFactory *wic = NULL;
@@ -426,8 +575,25 @@ static Blob wic_encode(const GUID *container, UINT w, UINT h, int alpha)
 	            wic, container, NULL, &enc)) ||
 	        FAILED(IWICBitmapEncoder_Initialize(
 	                enc, stream, WICBitmapEncoderNoCache)) ||
-	        FAILED(IWICBitmapEncoder_CreateNewFrame(enc, &fe, &bag)) ||
-	        FAILED(IWICBitmapFrameEncode_Initialize(fe, bag)) ||
+	        FAILED(IWICBitmapEncoder_CreateNewFrame(enc, &fe, &bag))) {
+		CHECK_FAIL("could not open a sample picture encoder");
+		goto done;
+	}
+	if (compression) {
+		PROPBAG2 property = {0};
+		VARIANT value = {0};
+
+		property.pstrName = L"TiffCompressionMethod";
+		value.vt = VT_UI1;
+		value.bVal = compression;
+		if (!bag ||
+		        FAILED(IPropertyBag2_Write(
+		                bag, 1, &property, &value))) {
+			CHECK_FAIL("could not set TIFF compression");
+			goto done;
+		}
+	}
+	if (FAILED(IWICBitmapFrameEncode_Initialize(fe, bag)) ||
 	        FAILED(IWICBitmapFrameEncode_SetSize(fe, w, h)) ||
 	        FAILED(IWICBitmapFrameEncode_SetPixelFormat(fe, &f)) ||
 	        FAILED(IWICImagingFactory_CreateBitmapFromMemory(wic, w, h,
@@ -472,6 +638,20 @@ done:
 		IWICImagingFactory_Release(wic);
 	}
 	return blob;
+}
+
+static void compressed_tiff_previews(void)
+{
+	static const BYTE compression[] = {WICTiffCompressionNone,
+	        WICTiffCompressionLZW, WICTiffCompressionZIP};
+
+	for (size_t i = 0; i < sizeof compression; i++) {
+		Blob b = wic_encode(
+		        &GUID_ContainerFormatTiff, 64, 48, 0, compression[i]);
+		CHECK(b.p &&
+		        WF_DSTAT_OK == decode(b.p, b.n, "compressed TIFF"));
+		free(b.p);
+	}
 }
 
 /* A PNG inside the ICO container: the one icon format that is easy to make. */
@@ -566,13 +746,13 @@ static void damage_to_good_files_never_crashes_or_hangs(void)
 
 	for (size_t i = 0; i < sizeof f / sizeof *f + 1; i++) {
 		Blob good = i < sizeof f / sizeof *f
-		        ? wic_encode(f[i].c, 64, 48, 0)
+		        ? wic_encode(f[i].c, 64, 48, 0, 0)
 		        : (Blob){NULL, 0};
 		const char *name = i < sizeof f / sizeof *f ? f[i].name : "ico";
 
 		if (i == sizeof f / sizeof *f) {
-			Blob png =
-			        wic_encode(&GUID_ContainerFormatPng, 64, 48, 1);
+			Blob png = wic_encode(
+			        &GUID_ContainerFormatPng, 64, 48, 1, 0);
 
 			good = ico_of(&png);
 			free(png.p);
@@ -656,7 +836,8 @@ static void big_pictures_are_reduced_not_refused(void)
 	}
 	/* 16K from a real encoder is the same */
 	{
-		Blob big = wic_encode(&GUID_ContainerFormatJpeg, 8192, 4608, 0);
+		Blob big =
+		        wic_encode(&GUID_ContainerFormatJpeg, 8192, 4608, 0, 0);
 		WfPixmap *pm = NULL;
 
 		CHECK(big.p);
@@ -736,14 +917,48 @@ static void the_whole_run_stayed_inside_a_memory_bound(void)
 	}
 }
 
-int main(void)
+static void image_contracts(void)
 {
-	setvbuf(stdout, NULL, _IONBF, 0);
-	png_with_a_size_that_is_absurd_is_refused();
+	size_t n;
+	uint8_t *p = fix_png_zeros(64, 48, 2, 0, &n);
+
+	CHECK(wf_png_structure_ok(p, n, NULL));
+	p[n - 1] ^= 1;
+	CHECK(!wf_png_structure_ok(p, n, NULL));
+	free(p);
 	png_with_a_broken_header_is_refused();
+	tiff_structure_cases();
+	/* WIC reads the dimensions from the PNG header before reading pixels. */
+	p = fix_png_zeros(16384, 16384, 2, 0, &n);
+	CHECK(WF_DSTAT_TOO_LARGE == decode(p, n, "PNG WIC source pixel limit"));
+	free(p);
+}
+
+int main(int argc, char **argv)
+{
+	wchar_t contracts[2];
+
+	setvbuf(stdout, NULL, _IONBF, 0);
+	if (argc == 2 && !strcmp(argv[1], "--tiff-only")) {
+		hostile_tiff(1024);
+		the_whole_run_stayed_inside_a_memory_bound();
+		return TEST_RESULT();
+	}
+	if (1 ==
+	                GetEnvironmentVariableW(L"WF_TEST_IMAGE_CONTRACTS_ONLY",
+	                        contracts, ARRAYSIZE(contracts)) &&
+	        L'1' == contracts[0]) {
+		image_contracts();
+		return TEST_RESULT();
+	}
+	image_contracts();
+	png_with_a_size_that_is_absurd_is_refused();
 	png_chunks_that_overrun_or_repeat_are_refused();
 	bitmaps_that_lie_are_refused();
-	gif_jpeg_and_tiff_that_lie_are_refused();
+	gif_jpeg_and_ico_that_lie_are_refused();
+	hostile_tiff(1);
+	tiff_previews();
+	compressed_tiff_previews();
 	nothing_or_almost_nothing_is_refused();
 	big_pictures_are_reduced_not_refused();
 	every_box_gives_a_picture_inside_it();

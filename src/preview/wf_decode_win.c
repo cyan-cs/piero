@@ -11,7 +11,7 @@
 /*
  * Pictures through WIC, reduced while decoding. Order of work, and why:
  *
- *   1. structural checks on PNG and ICO before WIC sees the bytes (the PNG
+ *   1. structural checks before WIC sees the bytes (the PNG
  *      decoder accepts a file cut to 100 bytes; P0-A03);
  *   2. only the containers in the allow list, decided by the decoder that WIC
  *      picked from the CONTENT, never by the file name;
@@ -152,6 +152,17 @@ static WfDecodeStatus decode_wic(const unsigned char *data,
 		return WF_DSTAT_UNSUPPORTED;
 	}
 	if (checked) {
+		if (n >= 4 &&
+		        (!memcmp(data, "II*\0", 4) ||
+		                !memcmp(data, "MM\0*", 4))) {
+			WfTiffCheck tiff =
+			        wf_tiff_check(data, n, WF_DECODE_SOURCE_PIXELS);
+			if (tiff != WF_TIFF_OK) {
+				return tiff == WF_TIFF_TOO_LARGE
+				        ? WF_DSTAT_TOO_LARGE
+				        : WF_DSTAT_CORRUPT;
+			}
+		}
 		if (n >= 8 && 0 == memcmp(data, "\x89PNG\r\n\x1a\n", 8) &&
 		        !wf_png_structure_ok(data, n, &why)) {
 			return WF_DSTAT_CORRUPT;

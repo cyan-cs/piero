@@ -403,3 +403,152 @@ bool wf_webp_structure_ok(const uint8_t *data, size_t size, const char **why)
 	}
 	return true;
 }
+
+typedef struct
+{
+	size_t size;
+	bool big;
+} Tiff;
+
+typedef struct
+{
+	const uint8_t *data;
+	uint32_t count;
+	unsigned width;
+} TiffValues;
+
+static uint32_t tiff_uint(Tiff t, const uint8_t *p, unsigned width)
+{
+	return width == 2 ? (t.big ? be16(p) : le16(p))
+	                  : (t.big ? be32(p) : le32(p));
+}
+
+static bool tiff_segments(
+        Tiff t, TiffValues offsets, TiffValues lengths, uint32_t *budget)
+{
+	uint32_t count = offsets.data ? offsets.count : lengths.count;
+
+	if ((offsets.data && lengths.data && offsets.count != lengths.count) ||
+	        count > *budget) {
+		return false;
+	}
+	*budget -= count;
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t at = offsets.data
+		        ? tiff_uint(t, offsets.data + i * offsets.width,
+		                  offsets.width)
+		        : 0;
+		uint32_t len = lengths.data
+		        ? tiff_uint(t, lengths.data + i * lengths.width,
+		                  lengths.width)
+		        : 0;
+
+		if (at > t.size || len > t.size - at ||
+		        (offsets.data && at < 8 && (at || len))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+WfTiffCheck wf_tiff_check(const uint8_t *data, size_t size, uint64_t max_pixels)
+{
+	static const uint8_t widths[] = {
+	        0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4};
+	Tiff t = {size, false};
+	uint32_t at, anchor, span = 1, distance = 0;
+	/* Bound work across pages, including repeated references to the same
+	 * arrays. Acyclic files can also exceed the budget. */
+	uint32_t budget = 1u << 20;
+
+	if (!data || size < 8) {
+		return WF_TIFF_CORRUPT;
+	}
+	t.big = !memcmp(data, "MM\0*", 4);
+	if (!t.big && memcmp(data, "II*\0", 4)) {
+		return WF_TIFF_CORRUPT;
+	}
+	at = anchor = tiff_uint(t, data + 4, 4);
+	do {
+		TiffValues segments[4] = {0};
+		uint32_t dimensions[2] = {0, 0};
+		uint32_t entries;
+
+		if (at < 8 || at > size || size - at < 6) {
+			return WF_TIFF_CORRUPT;
+		}
+		entries = tiff_uint(t, data + at, 2);
+		if (!entries || entries > (size - at - 6) / 12 ||
+		        entries > budget) {
+			return WF_TIFF_CORRUPT;
+		}
+		budget -= entries;
+		const uint8_t *entry = data + at + 2;
+		for (uint32_t i = 0; i < entries; i++, entry += 12) {
+			uint32_t tag = tiff_uint(t, entry, 2);
+			uint32_t type = tiff_uint(t, entry + 2, 2);
+			uint32_t n = tiff_uint(t, entry + 4, 4);
+			unsigned width =
+			        type < sizeof widths ? widths[type] : 0;
+			uint64_t bytes = (uint64_t)n * width;
+			const uint8_t *value = entry + 8;
+
+			if (bytes > 4) {
+				uint32_t offset = tiff_uint(t, value, 4);
+				if (offset < 8 || offset > size ||
+				        bytes > size - offset) {
+					return WF_TIFF_CORRUPT;
+				}
+				value = data + offset;
+			}
+			switch (tag) {
+			case 256: /* width */
+			case 257: /* height */
+				if ((type != 3 && type != 4) || n != 1 ||
+				        dimensions[tag - 256]) {
+					return WF_TIFF_CORRUPT;
+				}
+				dimensions[tag - 256] =
+				        tiff_uint(t, value, width);
+				if (!dimensions[tag - 256]) {
+					return WF_TIFF_CORRUPT;
+				}
+				break;
+			case 273:   /* strip offsets */
+			case 279:   /* strip byte counts */
+			case 324:   /* tile offsets */
+			case 325: { /* tile byte counts */
+				unsigned slot = tag >= 324
+				        ? 2u + (tag == 325)
+				        : (unsigned)(tag == 279);
+				if ((type != 3 && type != 4) || !n ||
+				        segments[slot].data) {
+					return WF_TIFF_CORRUPT;
+				}
+				segments[slot] = (TiffValues){value, n, width};
+				break;
+			}
+			default: break;
+			}
+		}
+		if ((uint64_t)dimensions[0] * dimensions[1] > max_pixels) {
+			return WF_TIFF_TOO_LARGE;
+		}
+		if (!tiff_segments(t, segments[0], segments[1], &budget) ||
+		        !tiff_segments(t, segments[2], segments[3], &budget)) {
+			return WF_TIFF_CORRUPT;
+		}
+		at = tiff_uint(t, entry, 4);
+		/* Brent's cycle check shares the forward walk without allocating
+		 * a table of offsets. */
+		if (at == anchor) {
+			return WF_TIFF_CORRUPT;
+		}
+		if (++distance == span) {
+			anchor = at;
+			span *= 2;
+			distance = 0;
+		}
+	} while (at);
+	return WF_TIFF_OK;
+}

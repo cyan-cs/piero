@@ -44,6 +44,12 @@ which are distinct from the copy engine's manual inventory.
 AppContainer. `archive/` uses statically linked read-only libarchive/decompressors.
 `config/`, `input/` and `i18n/` hold configuration, stable commands/keymaps and translations.
 
+Classic TIFF previews check the main directory chain, image dimensions and
+strip/tile ranges before opening WIC. The check handles both byte orders and
+multipage TIFF with a shared work budget. Compression, nested metadata and
+variants such as BigTIFF follow the existing codec path and decoder host
+resource limits.
+
 ## Navigation limits
 
 Navigation Memory retains positions for 128 folders. Listings hold up to 500000

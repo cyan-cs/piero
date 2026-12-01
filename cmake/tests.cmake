@@ -104,7 +104,8 @@ add_executable(test_image_hostile tests/test_image_hostile.c)
 target_link_libraries(test_image_hostile PRIVATE wfdecode psapi)
 target_include_directories(test_image_hostile PRIVATE tests)
 add_test(NAME image_hostile COMMAND test_image_hostile)
-set_tests_properties(image_hostile PROPERTIES TIMEOUT 300)
+set_tests_properties(image_hostile PROPERTIES TIMEOUT 300
+  ENVIRONMENT "WF_TEST_IMAGE_CONTRACTS_ONLY=")
 
 add_executable(test_image_hostile_host tests/test_image_hostile_host.c)
 target_link_libraries(test_image_hostile_host PRIVATE wfdecode)
@@ -450,10 +451,9 @@ if(WF_PWSH)
     endif()
     set(control_hang_limit ${mutant_hang_limit})
     if(mutant_test_name STREQUAL "test_batchexec" OR
-        mutant_test_name STREQUAL "test_theme_ui" OR
-        mutant_test_name STREQUAL "test_image_hostile")
+        mutant_test_name STREQUAL "test_theme_ui")
       # Full controls are not fail-fast mutants. Hosted MSVC Debug takes
-      # 26.05 s for theme_ui and 16.22 s for image_hostile. Use the ordinary
+      # 26.05 s for theme_ui. Use the ordinary
       # test budget, retaining the 15 s mutant hang detector.
       string(REGEX REPLACE "^test_" "" control_test "${mutant_test_name}")
       get_test_property(${control_test} TIMEOUT control_seconds)

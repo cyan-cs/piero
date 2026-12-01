@@ -16,7 +16,8 @@
  *
  * Functions over a byte range: no decoder, no I/O, and no allocation except in
  * wf_ico_structure_ok (below). They say nothing about pixel content or
- * dimensions limits (the decoder host enforces the raster limit separately).
+ * dimensions limits except for the TIFF check below (the decoder host also
+ * enforces its raster limit independently).
  */
 
 /* A PNG is accepted only if: the signature matches; IHDR is the first chunk
@@ -45,5 +46,17 @@ bool wf_gif_structure_ok(const uint8_t *data, size_t size, const char **why);
 
 /* WebP: RIFF/WEBP header whose declared size the buffer actually holds. */
 bool wf_webp_structure_ok(const uint8_t *data, size_t size, const char **why);
+
+typedef enum
+{
+	WF_TIFF_OK,
+	WF_TIFF_CORRUPT,
+	WF_TIFF_TOO_LARGE
+} WfTiffCheck;
+
+/* Classic TIFF only: check the main directory chain and raster data ranges.
+ * The decoder remains responsible for compression and nested metadata. */
+WfTiffCheck wf_tiff_check(
+        const uint8_t *data, size_t size, uint64_t max_pixels);
 
 #endif

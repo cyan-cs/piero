@@ -668,6 +668,8 @@ $mutants=@(
  @{name='imgcheck_png_header_values_are_not_checked';file='src/preview/wf_image_check.c';test='tests/test_image_hostile.c';old='if (first && !png_ihdr_ok(data + at + 8)) {';new='if (0 && first && !png_ihdr_ok(data + at + 8)) {'},
  @{name='imgcheck_png_compression_and_filter_methods_ignored';file='src/preview/wf_image_check.c';test='tests/test_image_hostile.c';old='return depth_ok && 0 == h[10] && 0 == h[11] && h[12] <= 1;';new='return depth_ok && h[12] <= 1;'},
  @{name='imgcheck_png_crc_table_is_wrong';file='src/preview/wf_image_check.c';test='tests/test_image_hostile.c';old='c = c & 1 ? (c >> 1) ^ 0xEDB88320u : c >> 1;';new='c = c & 1 ? (c >> 1) ^ 0xEDB88321u : c >> 1;'},
+ @{name='imgcheck_tiff_payload_can_exceed_file';file='src/preview/wf_image_check.c';test='tests/test_image_hostile.c';old='at > t.size || len > t.size - at ||';new='at > t.size ||'},
+ @{name='imgcheck_tiff_pixel_limit_is_gone';file='src/preview/wf_image_check.c';test='tests/test_image_hostile.c';old='if ((uint64_t)dimensions[0] * dimensions[1] > max_pixels) {';new='if (max_pixels == 0) {'},
  @{name='imgdecode_pixel_limit_is_gone';file='src/preview/wf_decode_win.c';test='tests/test_image_hostile.c';old='if ((unsigned long long)w * h > WF_DECODE_SOURCE_PIXELS) {';new='if (0) {'},
  @{name='imgdecode_a_damaged_bitmap_is_called_unsupported';file='src/preview/wf_decode_win.c';test='tests/test_decode_win.c';old='if (WINCODEC_ERR_UNKNOWNIMAGEFORMAT == hr && has_picture_signature(data, n)) {';new='if ((void)data, (void)n, 0 && WINCODEC_ERR_UNKNOWNIMAGEFORMAT == hr && has_picture_signature(data, n)) {'},
  @{name='imgdecode_any_open_failure_on_a_picture_is_damage';file='src/preview/wf_decode_win.c';test='tests/test_decode_win.c';old='return status_of_wic(hr); } /* `checked` is 0';new='return has_picture_signature(data, n) ? WF_DSTAT_CORRUPT : status_of_wic(hr); } /* `checked` is 0'},
@@ -790,11 +792,14 @@ $MutantTimeoutMs=$MutantTimeoutMs*$san.HangFactor
 
 function Invoke-ReleaseMutationTest($TestFile, $Limit, $Exe, $Directory, $Receipt) {
  $deadlineOnly=$env:WF_TEST_DECHOST_DEADLINE_ONLY
+ $imageContracts=$env:WF_TEST_IMAGE_CONTRACTS_ONLY
  try {
   if($TestFile -eq 'tests/test_dechost_win.c'){$env:WF_TEST_DECHOST_DEADLINE_ONLY='1'}
+  if($TestFile -eq 'tests/test_image_hostile.c'){$env:WF_TEST_IMAGE_CONTRACTS_ONLY='1'}
   & $runner $Limit $Exe (Join-Path $Directory 'test.log') (Join-Path $Directory 'test-error.log') $Receipt
  } finally {
   $env:WF_TEST_DECHOST_DEADLINE_ONLY=$deadlineOnly
+  $env:WF_TEST_IMAGE_CONTRACTS_ONLY=$imageContracts
  }
 }
 
