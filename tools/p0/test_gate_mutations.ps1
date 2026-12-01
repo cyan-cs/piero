@@ -95,6 +95,7 @@ $root=Join-Path $buildRoot ('gate-mutants-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root|Out-Null
 $host_exe=Join-Path $buildRoot 'p0_conpty_host.exe'
 if(!(Test-Path -LiteralPath $host_exe)){throw 'p0_conpty_host.exe is not built'}
+. (Join-Path $PSScriptRoot '../wf_compiler_cache.ps1')
 
 function Invoke-GateScenario([string]$Scenario,[string]$OnlyCase,[string]$Child,
   [string]$Directory,[string]$Label) {
@@ -132,8 +133,7 @@ try {
 $controlSaved=$ErrorActionPreference
 try {
  $ErrorActionPreference='Continue'
- & cmake --build $buildRoot --target piero --parallel 2 *> (Join-Path $root 'control-build.log')
- $controlBuildExit=$LASTEXITCODE
+ $controlBuildExit=Invoke-WfCMakeBuild $repo $buildRoot @('--target','piero','--parallel','2') 6> (Join-Path $root 'control-build.log')
 } finally {$ErrorActionPreference=$controlSaved}
 if($controlBuildExit -ne 0){throw "Unmodified product build failed; no mutant verdict is valid; see $root\control-build.log"}
 foreach($m in $mutants){
@@ -186,8 +186,7 @@ foreach($m in $mutants){
   $ErrorActionPreference='Continue'
   & cmake -S $repo -B $buildRoot "-DWF_GATE_MUTANT_SOURCE=$mutantSrc" "-DWF_GATE_MUTANT_ORIGINAL=$($m.file)" "-DWF_GATE_MUTANT_OUTPUT=$dir" *> (Join-Path $dir 'configure.log')
   if($LASTEXITCODE -ne 0){throw 'Mutant configure failed, never a kill'}
-  & cmake --build $buildRoot --target wf_gate_mutant --parallel 2 *> (Join-Path $dir 'build.log')
-  $buildExit=$LASTEXITCODE
+  $buildExit=Invoke-WfCMakeBuild $repo $buildRoot @('--target','wf_gate_mutant','--parallel','2') 6> (Join-Path $dir 'build.log')
  }
  finally{$ErrorActionPreference=$saved}
  if($buildExit -ne 0 -or !(Test-Path -LiteralPath $exe)){throw "Mutant build failed, never a kill: $($m.name); see $dir\build.log"}

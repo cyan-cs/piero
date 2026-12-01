@@ -19,6 +19,7 @@ if ($TestGroup -eq 'crash-recovery') { $TestJobs = 1 }
 . (Join-Path $PSScriptRoot 'wf_toolchain.ps1')
 Initialize-WfToolchain
 . (Join-Path $PSScriptRoot 'wf_vs.ps1')
+. (Join-Path $PSScriptRoot 'wf_compiler_cache.ps1')
 $ninja = Find-WfNinja (Find-WfVisualStudio)
 $compiler = Find-WfCompiler $Toolchain
 $compiler = $compiler.Replace('\', '/')
@@ -37,16 +38,15 @@ if (Test-Path -LiteralPath $cachePath) {
   }
 }
 if ($Sanitize -and $Toolchain -ne 'clang') { throw 'Sanitizers require clang-cl' }
+Remove-Item Env:\PIERO_COMPILER_CACHE -ErrorAction SilentlyContinue
 $launcher = ''
 if ($CompilerCache) {
-  $launcher = (Get-Command sccache -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-  $env:PIERO_COMPILER_CACHE = $launcher
-} else {
-  Remove-Item Env:\PIERO_COMPILER_CACHE -ErrorAction SilentlyContinue
+  $launcher = [string](Get-WfCompilerCache)
+  if ($launcher) { $env:PIERO_COMPILER_CACHE = $launcher }
 }
 $args0 = @('-S','.', '-B',$BuildDirectory, '-G','Ninja',
   "-DCMAKE_MAKE_PROGRAM=$ninja", "-DCMAKE_C_COMPILER=$compiler",
-  "-DCMAKE_C_COMPILER_LAUNCHER=$launcher",
+  "-DCMAKE_C_COMPILER_LAUNCHER:STRING=$launcher",
   "-DCMAKE_BUILD_TYPE=$Configuration", "-DWF_SANITIZE=$($Sanitize.IsPresent.ToString().ToUpper())",
   "-DWF_ANALYZE=$($Analyze.IsPresent.ToString().ToUpper())")
 & cmake @args0
@@ -55,8 +55,8 @@ if ($TestGroup) {
   & python (Join-Path $PSScriptRoot 'ci_test_groups.py') inventory $BuildDirectory $TestGroup
   if ($LASTEXITCODE) { throw 'CTest inventory validation failed' }
 }
-& cmake --build $BuildDirectory -j $BuildJobs
-if ($LASTEXITCODE) { throw 'Build failed' }
+$buildExit = Invoke-WfCMakeBuild . $BuildDirectory @('-j', $BuildJobs)
+if ($buildExit) { throw 'Build failed' }
 if (!$BuildOnly) {
   $testArgs = @('--test-dir', $BuildDirectory, '--output-on-failure', '-j', $TestJobs)
   if ($JUnit) { $testArgs += @('--output-junit', [IO.Path]::GetFullPath($JUnit)) }

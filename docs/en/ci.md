@@ -109,15 +109,16 @@ The compiler matrix and sanitizer jobs use sccache v0.16.0 with its GitHub Actio
 information instead of a shared compiler PDB. Release mutation builds compile
 one source per cached invocation, including their unchanged test drivers, then
 link a fresh executable. Other direct-compiler mutation helpers retain their
-existing build paths. The sccache action reports hits/misses in its post step.
+existing build paths. Cache setup and server failures can fall back to direct
+compilation. Compiler and test failures still fail validation.
 See the [sccache usage guide](https://github.com/mozilla/sccache#usage).
 
 Cached compilation never reuses a control/mutant verdict, CTest report or test
 fixture. All tests still execute on every run. Cold caches still compile; the
 actual warm-run saving must be measured in Actions. Long E2E and mutation
 execution times remain, so caching alone does not promise a short full suite.
-Local validation defaults to compilation without a cache; `-CompilerCache`
-requires an installed sccache and also enables it for CTest's mutation builds.
+Local validation defaults to compilation without a cache. `-CompilerCache`
+requests sccache for the build and supported Mutation builds when available.
 
 Push validation stays enabled for development branches as well as the default
 branch. Automatic runs supersede the same event/ref; PR refs stay separate.

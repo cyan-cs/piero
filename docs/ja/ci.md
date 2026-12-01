@@ -101,14 +101,15 @@ sccache v0.16.0のGitHub Actions backendを使います。
 CMakeのcompiler launcherを設定し、Debug情報は共有PDBからオブジェクト内の`/Z7`へ変えます。
 release mutationは変更のないテストドライバーも含めてソースごとにコンパイルをキャッシュし、
 毎回リンクします。それ以外のコンパイラを直接呼ぶmutation helperは従来のビルド経路を使います。
-sccache actionの終了処理がヒット・ミス統計を表示します。
+キャッシュのセットアップやサーバーで障害が起きた場合は、通常コンパイルに切り替えます。
+コンパイルやテストの失敗は引き続き検証の失敗として扱います。
 根拠：[sccacheの使用方法](https://github.com/mozilla/sccache#usage)。
 
 control・mutantの判定、CTest結果、fixtureは再利用せず、テストは毎回実行します。
 キャッシュが空ならコンパイルし、実際の短縮時間はActionsで計測します。
 長いE2Eやmutationの実行時間は残るため、キャッシュだけで全試験が短時間になるとは限りません。
-ローカル検証の既定値はキャッシュなしです。`-CompilerCache`にはsccacheのインストールが必要で、
-CTestから実行するmutationにも同じ設定を渡します。
+ローカル検証の既定値はキャッシュなしです。`-CompilerCache`を指定すると、
+sccacheが利用できる場合にビルドと対応するMutationのコンパイルで使用します。
 
 pushの検証は、既定のブランチだけでなく開発ブランチでも続けます。自動実行は、同じイベントと同じrefの
 古い実行だけを置き換え、PRのrefは分けます。手動実行には一意のrun識別子を使い、自動のpushや
