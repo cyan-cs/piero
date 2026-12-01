@@ -136,7 +136,8 @@ WfDecodeStatus wf_pdf_render_png(const void *data,
         const wchar_t *password,
         void **png,
         size_t *png_n,
-        WfDecodeInfo *info)
+        WfDecodeInfo *info,
+        WfPdfStartupTiming *startup)
 {
 	WfDecodeStatus result = WF_DSTAT_INTERNAL;
 	HRESULT hr, ro = E_FAIL;
@@ -156,12 +157,14 @@ WfDecodeStatus wf_pdf_render_png(const void *data,
 	LARGE_INTEGER zero = {0};
 	unsigned char *bytes = NULL;
 	ULONG got = 0;
+	ULONGLONG init_start, load_start = 0;
 
 	*png = NULL;
 	*png_n = 0;
 	if (!data || 0 == n || n > WF_DWIRE_INPUT_MAX) {
 		return WF_DSTAT_UNSUPPORTED;
 	}
+	init_start = startup ? GetTickCount64() : 0;
 	ro = RoInitialize(RO_INIT_MULTITHREADED);
 	if (FAILED(ro) && RPC_E_CHANGED_MODE != ro) {
 		return WF_DSTAT_INTERNAL;
@@ -186,6 +189,10 @@ WfDecodeStatus wf_pdf_render_png(const void *data,
 	}
 	if (FAILED(hr)) {
 		goto done;
+	}
+	if (startup) {
+		load_start = GetTickCount64();
+		startup->engine_init_ms = load_start - init_start;
 	}
 	if (password && password[0]) {
 		hr = WindowsCreateString(
@@ -212,6 +219,9 @@ WfDecodeStatus wf_pdf_render_png(const void *data,
 	if (FAILED(hr) || !doc) {
 		result = status_of(FAILED(hr) ? hr : E_FAIL, NULL != pw);
 		goto done;
+	}
+	if (startup) {
+		startup->document_load_ms = GetTickCount64() - load_start;
 	}
 	(void)__x_ABI_CWindows_CData_CPdf_CIPdfDocument_get_PageCount(
 	        doc, &pages);

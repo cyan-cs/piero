@@ -186,7 +186,7 @@ int wf_dechost_main(HANDLE in, HANDLE out)
 		} else if (WF_DKIND_PDF == rq.kind) {
 			st = wf_decode_pdf(input, (size_t)rq.input_size,
 			        rq.page, rq.box_w, rq.box_h, password, &pm,
-			        &info);
+			        &info, NULL);
 		} else {
 			st = wf_decode_image(input, (size_t)rq.input_size,
 			        rq.box_w, rq.box_h, &pm, &info);

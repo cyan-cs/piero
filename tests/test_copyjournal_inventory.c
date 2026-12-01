@@ -11,8 +11,9 @@
 
 static bool write_bytes(const wchar_t *path, const char *bytes, DWORD size)
 {
-	HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
-	        FILE_ATTRIBUTE_NORMAL, NULL);
+	/* Fixture writes can coexist with readers that allow writes. */
+	HANDLE file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+	        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 	DWORD put = 0;
 	if (file == INVALID_HANDLE_VALUE) {
 		printf("fixture open failed: Win32 %lu\n", GetLastError());
@@ -202,7 +203,14 @@ int wmain(int argc, wchar_t **argv)
 	int bytes = snprintf(legacy, sizeof legacy,
 	        "I 100 1 - %s\nC 100 1 %s %s\nG 101 1 %s -\n", utf8, idtext,
 	        utf8, idtext);
+	HANDLE reader = CreateFileW(log, GENERIC_READ,
+	        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0,
+	        NULL);
+	CHECK(reader != INVALID_HANDLE_VALUE);
 	CHECK(bytes > 0 && write_bytes(log, legacy, (DWORD)bytes));
+	if (reader != INVALID_HANDLE_VALUE) {
+		CloseHandle(reader);
+	}
 	CHECK(wf_cj_inspect(log, &info) && info.format == WF_CJ_LEGACY &&
 	        info.legacy_unresolved != 0);
 	CHECK(!wf_cj_archive_completed(log, &error) &&

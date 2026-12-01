@@ -48,7 +48,7 @@ wf_label_ci_tests(integration
   async_win basic_file_operations batch_e2e
   candworker_win clipboard clipboard_e2e config_save_win config_win
   continue_session copy_acceptance copy_source_win copyengine_win copyworker_win
-  dechost_win decode_win decoder_startup diag_win dirpreview_win dirsize
+  dechost_win decode_win decode_win_perf decoder_startup diag_win dirpreview_win dirsize
   dupes_e2e edit_win editor_perf editworker_win efile_win enum_win extract_win
   first_run fs_lifetime fuzzy_e2e fuzzyworker_win git git_e2e git_real
   git_worker hash_dependency hash_e2e i18n_ui image_hostile image_hostile_host

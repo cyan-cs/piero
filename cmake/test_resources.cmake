@@ -27,7 +27,7 @@ endif()
 
 # These tests enforce elapsed-time limits. Run them without other CTest work;
 # concurrency must not change either the measured workload or its thresholds.
-foreach(test listing_perf editor_perf decode_win release_mutations_test_decode_win)
+foreach(test listing_perf editor_perf decode_win_perf)
   if(TEST ${test})
     set_tests_properties(${test} PROPERTIES RUN_SERIAL TRUE)
   endif()

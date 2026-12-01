@@ -328,7 +328,8 @@ WfDecodeStatus wf_decode_pdf(const void *data,
         uint32_t box_h,
         const wchar_t *password,
         WfPixmap **out,
-        WfDecodeInfo *info)
+        WfDecodeInfo *info,
+        WfPdfStartupTiming *startup)
 {
 	WfDecodeInfo scratch, shown;
 	void *png = NULL;
@@ -343,8 +344,8 @@ WfDecodeStatus wf_decode_pdf(const void *data,
 		info = &scratch;
 	}
 	memset(info, 0, sizeof *info);
-	st = wf_pdf_render_png(
-	        data, n, page, box_w, box_h, password, &png, &png_n, info);
+	st = wf_pdf_render_png(data, n, page, box_w, box_h, password, &png,
+	        &png_n, info, startup);
 	if (WF_DSTAT_OK != st) {
 		return st;
 	}

@@ -34,7 +34,14 @@ WfDecodeStatus wf_decode_image(const void *data,
         WfPixmap **out,
         WfDecodeInfo *info);
 
-/* `password` is NULL or a NUL-terminated UTF-16 string. */
+typedef struct
+{
+	ULONGLONG engine_init_ms;
+	ULONGLONG document_load_ms;
+} WfPdfStartupTiming;
+
+/* `password` is NULL or a NUL-terminated UTF-16 string.
+ * Optional startup timings are valid on success. */
 WfDecodeStatus wf_decode_pdf(const void *data,
         size_t n,
         uint32_t page,
@@ -42,7 +49,8 @@ WfDecodeStatus wf_decode_pdf(const void *data,
         uint32_t box_h,
         const wchar_t *password,
         WfPixmap **out,
-        WfDecodeInfo *info);
+        WfDecodeInfo *info,
+        WfPdfStartupTiming *startup);
 
 /*
  * Renders one page to PNG bytes through Windows.Data.Pdf (malloc'd, the caller
@@ -57,6 +65,7 @@ WfDecodeStatus wf_pdf_render_png(const void *data,
         const wchar_t *password,
         void **png,
         size_t *png_n,
-        WfDecodeInfo *info);
+        WfDecodeInfo *info,
+        WfPdfStartupTiming *startup);
 
 #endif

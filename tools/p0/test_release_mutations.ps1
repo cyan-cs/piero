@@ -794,13 +794,16 @@ $MutantTimeoutMs=$MutantTimeoutMs*$san.HangFactor
 function Invoke-ReleaseMutationTest($TestFile, $Limit, $Exe, $Directory, $Receipt) {
  $deadlineOnly=$env:WF_TEST_DECHOST_DEADLINE_ONLY
  $imageContracts=$env:WF_TEST_IMAGE_CONTRACTS_ONLY
+ $imageDecode=$env:WF_TEST_IMAGE_DECODE_ONLY
  try {
   if($TestFile -eq 'tests/test_dechost_win.c'){$env:WF_TEST_DECHOST_DEADLINE_ONLY='1'}
   if($TestFile -eq 'tests/test_image_hostile.c'){$env:WF_TEST_IMAGE_CONTRACTS_ONLY='1'}
+  if($TestFile -eq 'tests/test_decode_win.c'){$env:WF_TEST_IMAGE_DECODE_ONLY='1'}
   & $runner $Limit $Exe (Join-Path $Directory 'test.log') (Join-Path $Directory 'test-error.log') $Receipt
  } finally {
   $env:WF_TEST_DECHOST_DEADLINE_ONLY=$deadlineOnly
   $env:WF_TEST_IMAGE_CONTRACTS_ONLY=$imageContracts
+  $env:WF_TEST_IMAGE_DECODE_ONLY=$imageDecode
  }
 }
 

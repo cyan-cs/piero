@@ -100,6 +100,7 @@ add_executable(test_decode_win tests/test_decode_win.c)
 target_link_libraries(test_decode_win PRIVATE wfdecode)
 target_include_directories(test_decode_win PRIVATE tests)
 add_test(NAME decode_win COMMAND test_decode_win)
+add_test(NAME decode_win_perf COMMAND test_decode_win --perf)
 
 # A picture is untrusted input (DR-DRAFT-039): hostile files, damage, big pictures.
 add_executable(test_image_hostile tests/test_image_hostile.c)
