@@ -10,13 +10,15 @@
  * that would remove a whole group is refused. The worker, the transfer and the copy
  * service are fakes.
  */
-#include <stdio.h>
 #include <windows.h>
 #include <psapi.h>
+#include <malloc.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
+#include "path/wf_path.h"
 #include "search/wf_search.h"
 #include "ui/wf_app.h"
 #include "ui/wf_app_priv.h"
@@ -24,6 +26,176 @@
 #include "wf_fake_probe.h"
 #include "wf_fake_xfer.h"
 #include "wf_test.h"
+#include "xfer/wf_xfer.h"
+
+#if defined(__SANITIZE_ADDRESS__)
+#	define HITS_ASAN 1
+#elif defined(__has_feature)
+#	if __has_feature(address_sanitizer)
+#		define HITS_ASAN 1
+#	endif
+#endif
+#ifdef HITS_ASAN
+#	include <sanitizer/allocator_interface.h>
+#	include <sanitizer/asan_interface.h>
+#endif
+
+typedef struct
+{
+	uintptr_t address; /* zero: empty, one: released */
+	size_t requested, usable;
+} DeleteBlock;
+
+enum
+{
+	DELETE_BLOCKS = 65536
+};
+static DeleteBlock delete_blocks[DELETE_BLOCKS];
+static struct
+{
+	bool enabled;
+	size_t requested, usable, live, usable_live, peak, usable_peak;
+	size_t fail_at, attempts;
+} delete_memory;
+
+static DeleteBlock *delete_block(const void *p, bool insert)
+{
+	uintptr_t address = (uintptr_t)p;
+	size_t i = ((address >> 4) ^ (address >> 20)) & (DELETE_BLOCKS - 1);
+
+	for (size_t count = 0; count < DELETE_BLOCKS; count++) {
+		DeleteBlock *b = &delete_blocks[i];
+		if (b->address == address || (insert && b->address <= 1)) {
+			return b;
+		}
+		if (!b->address) {
+			return NULL;
+		}
+		i = (i + 1) & (DELETE_BLOCKS - 1);
+	}
+	CHECK_FAIL("delete allocation tracker is full");
+	return NULL;
+}
+
+static void delete_claim(void *p, size_t n)
+{
+	if (!delete_memory.enabled || !p) {
+		return;
+	}
+	DeleteBlock *b = delete_block(p, true);
+	if (!b) {
+		return;
+	}
+#ifdef HITS_ASAN
+	size_t usable = __sanitizer_get_allocated_size(p);
+#else
+	size_t usable = _msize(p);
+#endif
+	CHECK(usable != SIZE_MAX && usable >= n);
+	*b = (DeleteBlock){(uintptr_t)p, n, usable};
+	delete_memory.requested += n;
+	delete_memory.usable += usable;
+	delete_memory.live += n;
+	delete_memory.usable_live += usable;
+	if (delete_memory.live > delete_memory.peak) {
+		delete_memory.peak = delete_memory.live;
+	}
+	if (delete_memory.usable_live > delete_memory.usable_peak) {
+		delete_memory.usable_peak = delete_memory.usable_live;
+	}
+}
+
+static void delete_release(DeleteBlock *b)
+{
+	if (b) {
+		delete_memory.live -= b->requested;
+		delete_memory.usable_live -= b->usable;
+		b->address = 1;
+	}
+}
+
+static void delete_forget(const void *p)
+{
+	if (delete_memory.enabled && p) {
+		delete_release(delete_block(p, false));
+	}
+}
+
+static bool delete_should_fail(void)
+{
+	return delete_memory.enabled && delete_memory.fail_at &&
+	        ++delete_memory.attempts == delete_memory.fail_at;
+}
+
+static void *delete_malloc(size_t n)
+{
+	void *p = delete_should_fail() ? NULL : malloc(n);
+	delete_claim(p, n);
+	return p;
+}
+
+static void *delete_calloc(size_t count, size_t size)
+{
+	void *p = delete_should_fail() ? NULL : calloc(count, size);
+	if (p) {
+		delete_claim(p, count * size);
+	}
+	return p;
+}
+
+static void *delete_realloc(void *old, size_t n)
+{
+	DeleteBlock *b =
+	        delete_memory.enabled && old ? delete_block(old, false) : NULL;
+	void *p = delete_should_fail() ? NULL : realloc(old, n);
+	if (p) {
+		delete_release(b);
+		delete_claim(p, n);
+	}
+	return p;
+}
+
+static void delete_free(void *p)
+{
+	delete_forget(p);
+	free(p);
+}
+
+static wchar_t *delete_path_dup(const wchar_t *s)
+{
+	wchar_t *p = delete_should_fail() ? NULL : wf_path_dup(s);
+	if (delete_memory.enabled && p) {
+		delete_claim(p, (wcslen(s) + 1) * sizeof *p);
+	}
+	return p;
+}
+
+static void delete_slot_free(WfTransferSlot *slot)
+{
+	if (delete_memory.enabled) {
+		delete_forget(slot->dir);
+		for (size_t i = 0; i < slot->count; i++) {
+			delete_forget(slot->src[i].name);
+		}
+		delete_forget(slot->src);
+	}
+	wf_slot_free(slot);
+}
+
+/* Track the real planner's allocations without changing product code. */
+#define malloc delete_malloc
+#define calloc delete_calloc
+#define realloc delete_realloc
+#define free delete_free
+#define wf_path_dup delete_path_dup
+#define wf_slot_free delete_slot_free
+#include "../src/ui/wf_app_hits.c"
+#undef wf_slot_free
+#undef wf_path_dup
+#undef free
+#undef realloc
+#undef calloc
+#undef malloc
 
 typedef struct
 {
@@ -1050,55 +1222,127 @@ static void marking_a_group_one_by_one_does_not_walk_it_each_time(void)
 
 /* The question about many results in a few folders makes room for the results of
  * each folder, not for all of them in every folder. */
-static void a_slot_has_room_for_its_own_results_only(void)
+static void allocator_stats(const char *phase)
 {
-	enum
-	{
-		FOLDERS = 64,
-		PER = 500,
-		N = FOLDERS * PER
-	};
+#ifdef HITS_ASAN
+	printf("asan %s: live=%zu heap=%zu reusable=%zu\n", phase,
+	        __sanitizer_get_current_allocated_bytes(),
+	        __sanitizer_get_heap_size(), __sanitizer_get_free_bytes());
+	if (GetEnvironmentVariableW(L"PIERO_TEST_HITS_ASAN_STATS", NULL, 0)) {
+		__asan_print_accumulated_stats();
+	}
+#else
+	(void)phase;
+#endif
+}
+
+static void a_slot_has_room_for_its_own_results_only(
+        size_t folders, size_t per_folder, bool measure_process, size_t fail_at)
+{
+	const size_t n = folders * per_folder;
 	static Rig r;
-	H *many = calloc(N, sizeof *many);
-	wchar_t(*dirs)[40] = calloc(FOLDERS, sizeof *dirs);
-	wchar_t(*names)[24] = calloc(N, sizeof *names);
-	PROCESS_MEMORY_COUNTERS pmc;
-	size_t before, after;
+	H *many = calloc(n, sizeof *many);
+	wchar_t(*dirs)[40] = calloc(folders, sizeof *dirs);
+	wchar_t(*names)[24] = calloc(n, sizeof *names);
+	PROCESS_MEMORY_COUNTERS before = {0}, after = {0}, released = {0};
+	DWORD handles_before = 0, handles_after = 0, handles_released = 0;
+	size_t retained =
+	        folders * sizeof(WfTransferSlot) + n * sizeof(*r.a.slot.src);
+	size_t temporary = n * (sizeof(size_t) + sizeof(Pick)) +
+	        folders * sizeof(FolderRun);
 
 	CHECK(many && dirs && names);
 	world();
 	rig_open(&r, true);
 	started(&r, L"txt");
-	for (size_t f = 0; f < FOLDERS; f++) {
+	for (size_t f = 0; f < folders; f++) {
 		swprintf(dirs[f], 40, L"C:\\Users\\dev\\d%zu", f);
+		retained += (wcslen(dirs[f]) + 1) * sizeof(wchar_t);
 	}
-	for (size_t i = 0; i < N; i++) {
+	for (size_t i = 0; i < n; i++) {
 		swprintf(names[i], 24, L"f%06zu.txt", i);
-		many[i].dir = dirs[i % FOLDERS]; /* the folders alternate */
+		many[i].dir = dirs[i % folders]; /* the folders alternate */
 		many[i].name = names[i];
 		many[i].proven = true;
+		retained += (wcslen(names[i]) + 1) * sizeof(wchar_t);
 	}
-	deliver(&r.a, r.sr.gen, many, N, true);
+	deliver(&r.a, r.sr.gen, many, n, true);
 	ctrl(&r.a, 'a');
-	GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc);
-	before = pmc.PeakPagefileUsage;
-	key(&r.a, WF_KEY_DELETE);
-	GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc);
-	after = pmc.PeakPagefileUsage;
-	printf("info: Delete of %d results in %d folders: peak memory +%zu "
-	       "KiB\n",
-	        (int)N, (int)FOLDERS,
-	        after > before ? (after - before) / 1024 : (size_t)0);
-	CHECK(&WF_MODE_CONFIRM == r.a.mode && FOLDERS == r.a.hits.n_pending);
-	for (size_t i = 0;
-	        i < r.a.hits.n_pending && FOLDERS == r.a.hits.n_pending; i++) {
-		CHECK(PER == r.a.hits.pending[i].count);
+	memset(delete_blocks, 0, sizeof delete_blocks);
+	memset(&delete_memory, 0, sizeof delete_memory);
+	delete_memory.enabled = true;
+	delete_memory.fail_at = fail_at;
+	if (measure_process) {
+		allocator_stats("before");
+		CHECK(GetProcessMemoryInfo(
+		        GetCurrentProcess(), &before, sizeof before));
+		CHECK(GetProcessHandleCount(
+		        GetCurrentProcess(), &handles_before));
 	}
-	CHECK(after < before + 16u * 1024u * 1024u);
+	double ms = delete_time_ms(&r);
+	if (measure_process) {
+		CHECK(GetProcessMemoryInfo(
+		        GetCurrentProcess(), &after, sizeof after));
+		CHECK(GetProcessHandleCount(
+		        GetCurrentProcess(), &handles_after));
+		allocator_stats("confirmation");
+	}
+	if (fail_at) {
+		CHECK(delete_memory.attempts >= fail_at);
+		CHECK(&WF_MODE_CONFIRM != r.a.mode && !r.a.hits.n_pending);
+		CHECK(!delete_memory.live && !delete_memory.usable_live);
+	} else {
+		CHECK(&WF_MODE_CONFIRM == r.a.mode &&
+		        folders == r.a.hits.n_pending);
+		for (size_t i = 0;
+		        i < r.a.hits.n_pending && folders == r.a.hits.n_pending;
+		        i++) {
+			const WfTransferSlot *slot = &r.a.hits.pending[i];
+			const DeleteBlock *block =
+			        delete_block(slot->src, false);
+			CHECK(per_folder == slot->count);
+			CHECK(block &&
+			        block->requested ==
+			                slot->count * sizeof *slot->src);
+		}
+		CHECK(delete_memory.requested <= retained + temporary);
+		CHECK(delete_memory.peak <= retained + temporary);
+		CHECK(delete_memory.live == retained);
+	}
+	size_t confirmation_live = delete_memory.live;
 	wf_app_destroy(&r.a);
+	CHECK(!delete_memory.live && !delete_memory.usable_live);
+	delete_memory.enabled = false;
 	free(many);
 	free(dirs);
 	free(names);
+	if (fail_at) {
+		return;
+	}
+	printf("Delete n=%zu folders=%zu ms=%.3f requested=%zu usable=%zu "
+	       "peak_live=%zu peak_usable=%zu confirmation_live=%zu "
+	       "released_live=%zu\n",
+	        n, folders, ms, delete_memory.requested, delete_memory.usable,
+	        delete_memory.peak, delete_memory.usable_peak,
+	        confirmation_live, delete_memory.live);
+	if (measure_process) {
+		CHECK(GetProcessMemoryInfo(
+		        GetCurrentProcess(), &released, sizeof released));
+		CHECK(GetProcessHandleCount(
+		        GetCurrentProcess(), &handles_released));
+		size_t peak = after.PeakPagefileUsage > before.PeakPagefileUsage
+		        ? after.PeakPagefileUsage - before.PeakPagefileUsage
+		        : 0;
+		printf("process peak_delta=%zu peak=%zu commit=%zu->%zu->%zu "
+		       "handles=%lu->%lu->%lu\n",
+		        peak, after.PeakPagefileUsage, before.PagefileUsage,
+		        after.PagefileUsage, released.PagefileUsage,
+		        handles_before, handles_after, handles_released);
+#ifndef HITS_ASAN
+		CHECK(peak < 16u * 1024u * 1024u);
+#endif
+		allocator_stats("released");
+	}
 }
 
 /* Each folder's slot holds its own results, in the order they were chosen, and the
@@ -1156,9 +1400,13 @@ static void destroying_the_app_with_results_and_a_question_kept_leaks_nothing(
 	wf_app_destroy(&r.a);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
+	if (argc == 2 && !strcmp(argv[1], "--delete-memory")) {
+		a_slot_has_room_for_its_own_results_only(64, 500, true, 0);
+		return TEST_RESULT();
+	}
 	tab_in_the_filter_makes_the_query_and_asks_the_worker();
 	a_same_folder_refresh_is_not_reported_as_ready();
 	an_empty_or_wrong_query_asks_for_nothing();
@@ -1181,7 +1429,14 @@ int main(void)
 	a_group_of_many_files_is_checked_in_one_pass();
 	marking_a_group_one_by_one_does_not_walk_it_each_time();
 	the_slots_hold_each_folders_results_in_the_order_chosen();
-	a_slot_has_room_for_its_own_results_only();
+	a_slot_has_room_for_its_own_results_only(4, 32, false, 0);
+	a_slot_has_room_for_its_own_results_only(4, 128, false, 0);
+	a_slot_has_room_for_its_own_results_only(16, 32, false, 0);
+	a_slot_has_room_for_its_own_results_only(16, 64, false, 0);
+	/* Indexes, picks, runs, slots, then a directory, array and names per slot. */
+	for (size_t fail_at = 1; fail_at <= 4 + 3 * (2 + 4); fail_at++) {
+		a_slot_has_room_for_its_own_results_only(3, 4, false, fail_at);
+	}
 	destroying_the_app_with_results_and_a_question_kept_leaks_nothing();
 	return TEST_RESULT();
 }

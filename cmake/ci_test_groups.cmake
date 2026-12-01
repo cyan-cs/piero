@@ -20,7 +20,7 @@ wf_label_ci_tests(core
   draftwriter_alloc dupes e2e_ui_bounds edit_io_clipboard edit_io_drafts edit_ui
   editor editor_alloc editor_compat edraft eenc eenc_alloc efile_faults ekeymap
   esession esyntax etext exline frame fuzzy fuzzy_ui git_edit git_resolver
-  git_ui gitproc_memory graphics hash_ui hits_ui i18n image_check image_ui
+  git_ui gitproc_memory graphics hash_ui hits_ui hits_ui_delete_memory i18n image_check image_ui
   image_wire imageworker_async info ini_edit installer_directory installer_path
   installer_path_fault integrity_faults keymap keymap_alloc lab_exit_unmaps
   language_catalog language_files language_missing language_relocation

@@ -157,6 +157,12 @@ respectively, with the existing sanitizer multiplier. The integration test
 still exercises pipe I/O, image/PDF decoding, cancellation, and AppContainer
 under a 180 s CTest limit.
 
+The 32000-result Delete confirmation runs in its own `hits_ui_delete_memory`
+CTest process. All builds check allocation requests, per-folder capacity and
+cleanup. Regular builds also enforce the 16 MiB process-commit peak increase
+limit. Under ASan, process commit and allocator statistics are diagnostic.
+The mutation test runs the same capacity and cleanup checks on smaller inputs.
+
 Use `cmake/ci_test_groups.cmake` to label new tests and keep dependency or
 fixture chains in a single group. An unclassified test fails hosted validation.
 Omit `-TestGroup` for the usual local full run. For a single group, pass

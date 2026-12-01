@@ -738,6 +738,7 @@ $mutants=@(
  @{name='hits_folder_limit_ignored';file='src/ui/wf_app_hits.c';test='tests/test_hits_ui.c';old='if (folders > WF_HITS_MAX_FOLDERS) {';new='if (folders > WF_HITS_MAX_FOLDERS * 100) {'},
  @{name='hits_enter_forgets_the_name';file='src/ui/wf_app_hits.c';test='tests/test_hits_ui.c';old='st = wf_app_navigate(app, dir, name, SIZE_MAX);';new='st = wf_app_navigate(app, dir, NULL, SIZE_MAX);'},
  @{name='hits_marks_not_counted';file='src/ui/wf_app_hits.c';test='tests/test_hits_ui.c';old='h->nsel += h->sel[i] ? 1u : 0u;';new='h->nsel += 0u;'},
+ @{name='hits_each_folder_reserves_all_results';file='src/ui/wf_app_hits.c';test='tests/test_hits_ui.c';old='s->src = calloc(fr->count, sizeof *s->src);';new='s->src = calloc(plan->n, sizeof *s->src);'},
  @{name='syntax_trust_hash_not_compared';file='src/syntax/wf_dllload_win.c';test='tests/test_syntax_loader.c';old='if (expect && memcmp(expect, hold->sha256, 32)) {';new='(void)expect; if (0 && expect && memcmp(expect, hold->sha256, 32)) {'},
  @{name='syntax_held_file_can_be_changed';file='src/syntax/wf_dllload_win.c';test='tests/test_syntax_loader.c';old='h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,';new='h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,'},
  @{name='syntax_junction_in_the_path_followed';file='src/syntax/wf_dllload_win.c';test='tests/test_syntax_loader.c';old='} else if (a & FILE_ATTRIBUTE_REPARSE_POINT) {';new='} else if (0 && (a & FILE_ATTRIBUTE_REPARSE_POINT)) {'},
@@ -861,6 +862,11 @@ foreach($m in $mutants){
  $exe=Join-Path $dir 'test.exe'
  $driver=Join-Path $repo $m.test
  $compileFiles=@($file,$driver)
+ if($m.test -eq 'tests/test_hits_ui.c'){
+  $driverSource=[IO.File]::ReadAllText($driver).Replace('#include "../src/ui/wf_app_hits.c"','#include "'+$file.Replace('\','/')+'"')
+  $driver=Join-Path $dir 'driver.c';[IO.File]::WriteAllText($driver,$driverSource)
+  $compileFiles=@($driver)
+ }
  if($m.test -eq 'tests/test_term_input.c'){
   $driverSource=[IO.File]::ReadAllText($driver).Replace('#include "../src/term/wf_term.c"','#include "'+$file.Replace('\','/')+'"')
   $driver=Join-Path $dir 'driver.c';[IO.File]::WriteAllText($driver,$driverSource)
@@ -942,7 +948,7 @@ foreach($m in $mutants){
  if($m.test -eq 'tests/test_copyengine_win.c'){
   $arguments+=@((Join-Path $buildRoot 'wfcopyengine.lib'),(Join-Path $buildRoot 'wfverify.lib'),(Join-Path $buildRoot 'wfintegrity.lib'),'ole32.lib','shell32.lib','uuid.lib')
  }
- if($m.test -eq 'tests/test_image_hostile.c'){$arguments+='psapi.lib'}
+ if($m.test -in @('tests/test_image_hostile.c','tests/test_hits_ui.c')){$arguments+='psapi.lib'}
  if($m.test -in @('tests/test_state_dir.c','tests/test_dechost_win.c','tests/test_image_hostile.c','tests/test_decode_win.c')){
   foreach($l in 'wfoldstate','wfefile','wfdecode','wfarchive','wfstate'){$arguments+=(Join-Path $buildRoot "$l.lib")}
   foreach($l in 'wf_libarchive','wf_zlib','wf_lzma','wf_zstd'){$arguments+=(Join-Path $buildRoot "src/third_party/$l.lib")}

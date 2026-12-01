@@ -73,6 +73,8 @@ foreach(t text frame layout path dir sel debounce confirm app xfer slot prefligh
   target_include_directories(test_${t} PRIVATE tests)
   add_test(NAME ${t} COMMAND test_${t})
 endforeach()
+target_link_libraries(test_hits_ui PRIVATE psapi)
+add_test(NAME hits_ui_delete_memory COMMAND test_hits_ui --delete-memory)
 add_executable(test_keymap_alloc tests/test_keymap_alloc.c)
 target_link_libraries(test_keymap_alloc PRIVATE wfcore)
 target_include_directories(test_keymap_alloc PRIVATE tests)
