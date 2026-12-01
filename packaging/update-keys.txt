@@ -1,2 +1,4 @@
 # One lowercase P-256 public key per line, X || Y as 128 hexadecimal digits.
 # Add reviewed release keys here. An empty list disables signed update offers.
+
+b13477f43576ff431cf6113111fb37a671e1f76eb8fc7abb95030c50e8f93e171e732aae8d96c96c86e8986ae8241cc4cb160b1f53cb648f6645722715658822
