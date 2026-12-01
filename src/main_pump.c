@@ -34,7 +34,8 @@ bool wf_main_update_idle(const Loop *lp)
 {
 	return !lp->updates && !lp->app.copy_jobs && !lp->app.edit_busy &&
 	        !lp->app.move.active && !lp->app.launch_busy &&
-	        lp->app.xfer_busy == WF_XB_IDLE && !wf_app_batch_busy(&lp->app) &&
+	        lp->app.xfer_busy == WF_XB_IDLE &&
+	        !wf_app_batch_busy(&lp->app) &&
 	        (!lp->editor || !wf_es_buffer_count(lp->editor));
 }
 
@@ -86,7 +87,8 @@ static bool pump_update(Loop *lp)
 	if (!manual && lp->update_operation == WF_UPDATE_CHECK &&
 	        result.state == WF_UPDATE_AVAILABLE &&
 	        lp->config->update_auto_download &&
-	        wf_update_allowed(lp->config->update_checks, lp->config->update_consent,
+	        wf_update_allowed(lp->config->update_checks,
+	                lp->config->update_consent,
 	                !lp->config->updates_blocked, false)) {
 		lp->updates = wf_update_auto_download(
 		        WF_VERSION, lp->update_state_dir, result.latest);

@@ -48,7 +48,8 @@ int main(void)
 		wf_update_stage_close(&stage);
 		if (i == 3) {
 			CHECK(p0_area_track(lab.area,
-			        L"state\\updates\\v2.1.0-piero-windows-x64.zip", 0));
+			        L"state\\updates\\v2.1.0-piero-windows-x64.zip",
+			        0));
 		}
 		CHECK((GetFileAttributesW(final) != INVALID_FILE_ATTRIBUTES) ==
 		        (i >= 3));

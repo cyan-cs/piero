@@ -1856,20 +1856,26 @@ int wmain(int argc, wchar_t **argv)
 	} else if (!run_utility_command(&su.cli, &result) &&
 	        load_configuration(&su) && resolve_start_directory(&su)) {
 		wchar_t original_cwd[32768];
-		DWORD original_n = GetCurrentDirectoryW(WF_ARRAY_LEN(original_cwd), original_cwd);
+		DWORD original_n = GetCurrentDirectoryW(
+		        WF_ARRAY_LEN(original_cwd), original_cwd);
 		prepare_runtime_directories(&su);
 		HANDLE update_lock = INVALID_HANDLE_VALUE;
 		const wchar_t *update_state =
 		        su.state_pin != INVALID_HANDLE_VALUE ? su.state : NULL;
 		if (update_state && wf_update_has_keys()) {
-			update_lock = wf_update_instance_lock(update_state, false);
+			update_lock =
+			        wf_update_instance_lock(update_state, false);
 			if (update_lock == INVALID_HANDLE_VALUE) {
-				fputs("piero: update state is busy or unavailable\n", stderr);
+				fputs("piero: update state is busy or "
+				      "unavailable\n",
+				        stderr);
 				shutdown_startup(&su, 3);
 				return 3;
 			}
-			if (original_n && original_n < WF_ARRAY_LEN(original_cwd) &&
-			        wf_update_forward(update_state, original_cwd, &result)) {
+			if (original_n &&
+			        original_n < WF_ARRAY_LEN(original_cwd) &&
+			        wf_update_forward(
+			                update_state, original_cwd, &result)) {
 				CloseHandle(update_lock);
 				shutdown_startup(&su, result);
 				return result;

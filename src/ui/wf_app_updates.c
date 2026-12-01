@@ -60,7 +60,8 @@ static void row(const WfApp *app, size_t i, WfSetRow *out)
 	}
 	if (i == 11) {
 		value = wf_msg(app->settings.draft.update_auto_download
-		                ? MSG_UPDATE_ON : MSG_UPDATE_OFF);
+		                ? MSG_UPDATE_ON
+		                : MSG_UPDATE_OFF);
 		out->cycle = true;
 	}
 	if (i == 12 && app->update_apply_status) {
@@ -97,7 +98,9 @@ static WfAction event(WfApp *app, const WfEvent *ev)
 		app->update_cancel(app->update_context);
 	} else if (app->update_apply && app->settings.item >= 8 &&
 	        app->settings.item <= 10) {
-		int action = app->settings.item == 10 ? 0 : (int)app->settings.item - 7;
+		int action = app->settings.item == 10
+		        ? 0
+		        : (int)app->settings.item - 7;
 		if (!app->update_apply(app->update_context, action)) {
 			wf_app_set_msg(app, wf_msg(MSG_UPDATE_APPLY_BLOCKED));
 		}

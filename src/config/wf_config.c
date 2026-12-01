@@ -38,7 +38,13 @@ typedef struct
 	        sizeof(((WfConfig *)0)->member)}
 static const Setting settings[] = {
         FIELD("updates", "enabled", update_checks, BOOLEAN, 0, 1, NULL),
-        FIELD("updates", "auto_download", update_auto_download, BOOLEAN, 0, 1, NULL),
+        FIELD("updates",
+                "auto_download",
+                update_auto_download,
+                BOOLEAN,
+                0,
+                1,
+                NULL),
         FIELD("updates",
                 "consent_recorded",
                 update_consent,

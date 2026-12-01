@@ -230,19 +230,19 @@ static const wchar_t *release_redirect(const wchar_t *url)
 {
 	static const wchar_t prefix[] =
 	        L"https://release-assets.githubusercontent.com";
-	static const wchar_t asset_path[] = L"/github-production-release-asset/";
+	static const wchar_t asset_path[] =
+	        L"/github-production-release-asset/";
 	size_t n = sizeof prefix / sizeof *prefix - 1;
 	size_t path_n = sizeof asset_path / sizeof *asset_path - 1;
-	if (wcsncmp(url, prefix, n) ||
-	        wcsncmp(url + n, asset_path, path_n) ||
+	if (wcsncmp(url, prefix, n) || wcsncmp(url + n, asset_path, path_n) ||
 	        !url[n + path_n] || url[n + path_n] == L'?') {
 		return NULL;
 	}
 	for (const wchar_t *p = url + n + path_n; *p && *p != L'?'; p++) {
 		if (!((*p >= L'0' && *p <= L'9') ||
 		            (*p >= L'a' && *p <= L'z') ||
-		            (*p >= L'A' && *p <= L'Z') || *p == L'-' || *p == L'/' ||
-		            *p == L'_')) {
+		            (*p >= L'A' && *p <= L'Z') || *p == L'-' ||
+		            *p == L'/' || *p == L'_')) {
 			return NULL;
 		}
 	}
@@ -297,7 +297,8 @@ static bool cancelled(void *context)
 static bool download(WfUpdateWorker *w,
         HINTERNET session,
         const char *tag,
-        const WfUpdateManifest *manifest, bool portable)
+        const WfUpdateManifest *manifest,
+        bool portable)
 {
 	const char *name = portable ? WF_UPDATE_PORTABLE : WF_UPDATE_INSTALLER;
 	const WfUpdateAsset *asset =
@@ -358,8 +359,9 @@ static WfUpdateResult fetch(WfUpdateWorker *w)
 	}
 	r = wf_update_response(w->current, status, body, used);
 	if (r.state == WF_UPDATE_AVAILABLE &&
-	        (w->manual || w->operation != WF_UPDATE_CHECK) && r.latest[0] == 'v' &&
-	        wf_update_has_keys() && supported_update_host() &&
+	        (w->manual || w->operation != WF_UPDATE_CHECK) &&
+	        r.latest[0] == 'v' && wf_update_has_keys() &&
+	        supported_update_host() &&
 	        (w->operation == WF_UPDATE_CHECK ||
 	                !strcmp(w->expected, r.latest))) {
 		uint8_t signature[WF_UPDATE_SIGNATURE_SIZE + 1];
@@ -471,12 +473,13 @@ unsigned wf_update_progress(WfUpdateWorker *w)
 	return (unsigned)InterlockedCompareExchange(&w->progress, 0, 0);
 }
 
-WfUpdateWorker *wf_update_auto_download(const char *current, const wchar_t *state,
-        const char *expected)
+WfUpdateWorker *wf_update_auto_download(
+        const char *current, const wchar_t *state, const char *expected)
 {
 	return state && expected && wf_update_has_keys() &&
 	                wf_update_newer(current, expected)
-	        ? start(current, false, state, expected, WF_UPDATE_DOWNLOAD_PORTABLE)
+	        ? start(current, false, state, expected,
+	                  WF_UPDATE_DOWNLOAD_PORTABLE)
 	        : NULL;
 }
 HANDLE wf_update_event(const WfUpdateWorker *w)

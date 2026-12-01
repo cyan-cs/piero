@@ -21,7 +21,9 @@ bool wf_update_stage_publish(WfUpdateStage *stage,
         bool (*cancel)(void *),
         void *ctx);
 void wf_update_stage_close(WfUpdateStage *stage);
-bool wf_update_asset_matches(HANDLE file, const WfUpdateAsset *asset,
-        bool (*cancel)(void *), void *ctx);
+bool wf_update_asset_matches(HANDLE file,
+        const WfUpdateAsset *asset,
+        bool (*cancel)(void *),
+        void *ctx);
 
 #endif

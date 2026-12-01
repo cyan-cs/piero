@@ -3502,7 +3502,8 @@ static int scn_product(Ev *e, ProductScope scope)
 	        product_phase_result(#call, (call), phase_started))
 
 	product_phase_log("prerequisites", "begin", phase_started);
-	if (!file_ops && !startup_idle && (prerequisite = require_appcontainer(e)) != 0) {
+	if (!file_ops && !startup_idle &&
+	        (prerequisite = require_appcontainer(e)) != 0) {
 		product_phase_log("prerequisites",
 		        77 == prerequisite ? "skipped" : "failed",
 		        phase_started);
@@ -3537,7 +3538,8 @@ static int scn_product(Ev *e, ProductScope scope)
 	if (startup_idle) {
 		if (PRODUCT_PHASE(product_setup(&pr)) &&
 		        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
-		                pr.browse, -1, pr.path8, sizeof pr.path8, NULL, NULL) &&
+		                pr.browse, -1, pr.path8, sizeof pr.path8, NULL,
+		                NULL) &&
 		        PRODUCT_PHASE(product_exit(&pr))) {
 			rc = e->fails ? 1 : 0;
 		}

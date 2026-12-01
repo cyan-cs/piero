@@ -133,7 +133,7 @@ typedef struct
 	WfMsg copy_off;     /* why, as the message the user is shown */
 	WfCopyJournalInfo copy_recovery; /* what the journal said at startup */
 	WfCopyJournalInfo old_copy_recovery;
-	bool term_editing;               /* the terminal is in editing mode */
+	bool term_editing; /* the terminal is in editing mode */
 	bool term_modified; /* ... or reports modified keys in the file manager */
 	const WfKeymap *editor_keys; /* the keymap the editor was made with */
 	bool launch_enabled;
