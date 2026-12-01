@@ -30,12 +30,14 @@ __declspec(noinline) static void path_of(const wchar_t *name, wchar_t *out)
 
 static bool write_raw(const wchar_t *path, const void *data, size_t n)
 {
-	HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
-	        FILE_ATTRIBUTE_NORMAL, NULL);
+	HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+	        CREATE_ALWAYS, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, NULL);
 	DWORD put = 0;
 	bool ok;
 
 	if (INVALID_HANDLE_VALUE == h) {
+		fprintf(stderr, "cannot write editor fixture %ls: Win32=%lu\n",
+		        path, GetLastError());
 		return false;
 	}
 	ok = !n || (WriteFile(h, data, (DWORD)n, &put, NULL) && put == n);
@@ -1432,7 +1434,7 @@ static void history_reserves_only_pending_names(void)
 	              sizeof backup_utf8, NULL, NULL) > 0);
 	int n = snprintf(receipt, sizeof receipt,
 	        "A 100 1 0000000000000000:00000000000000000000000000000000 "
-		"%s|%s\n",
+	        "%s|%s\n",
 	        target_utf8, backup_utf8);
 	CHECK(n > 0 && write_raw(active, receipt, (DWORD)n));
 	CHECK(wf_cj_prepare(active, &error));

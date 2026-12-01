@@ -9,6 +9,8 @@ typedef struct
 {
 	HANDLE folder, file;
 	wchar_t *destination;
+	FILE_ID_INFO created;
+	bool created_known;
 } WfUpdateStage;
 
 bool wf_update_stage_open(WfUpdateStage *stage,

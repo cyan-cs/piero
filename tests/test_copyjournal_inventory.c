@@ -15,9 +15,14 @@ static bool write_bytes(const wchar_t *path, const char *bytes, DWORD size)
 	        FILE_ATTRIBUTE_NORMAL, NULL);
 	DWORD put = 0;
 	if (file == INVALID_HANDLE_VALUE) {
+		printf("fixture open failed: Win32 %lu\n", GetLastError());
 		return false;
 	}
 	bool ok = WriteFile(file, bytes, size, &put, NULL) && put == size;
+	if (!ok) {
+		printf("fixture write failed: Win32 %lu (%lu of %lu bytes)\n",
+		        GetLastError(), put, size);
+	}
 	CloseHandle(file);
 	return ok;
 }
@@ -119,18 +124,26 @@ int wmain(int argc, wchar_t **argv)
 	CHECK(snprintf(legacy, sizeof legacy, "C 0 0 %s %s\n", idtext, utf8) >
 	        0);
 	for (size_t i = 0; i < sizeof records / sizeof records[0]; i++) {
+		wchar_t sample[1024], leaf[32];
+		CHECK(swprintf(leaf, sizeof leaf / sizeof *leaf,
+		              L"inventory-%zu.txt", i) > 0);
+		if (!p0_lab_path(&lab, leaf, sample,
+		            sizeof sample / sizeof *sample)) {
+			CHECK_FAIL("inventory sample path");
+			break;
+		}
 		DWORD size = (DWORD)strlen(records[i]);
-		CHECK(write_bytes(log, records[i], size));
-		CHECK(wf_cj_inspect(log, &info) == valid[i]);
+		CHECK(write_bytes(sample, records[i], size));
+		CHECK(wf_cj_inspect(sample, &info) == valid[i]);
 		if (!valid[i]) {
 			CHECK(info.format == WF_CJ_INVALID);
 		}
-		CHECK(same_bytes(log, records[i], size));
+		CHECK(same_bytes(sample, records[i], size));
 		CHECK(same_bytes(victim, "PRESERVE", 8));
-		WfCopyJournal *journal = wf_cj_open(log);
+		WfCopyJournal *journal = wf_cj_open(sample);
 		CHECK((journal != NULL) == (i == 2));
 		wf_cj_close(journal);
-		CHECK(same_bytes(log, records[i], size));
+		CHECK(same_bytes(sample, records[i], size));
 	}
 	CHECK(write_bytes(log, "", 0));
 	WfCopyJournal *journal = wf_cj_open(log);
@@ -181,7 +194,8 @@ int wmain(int argc, wchar_t **argv)
 	wchar_t foreign[1024], foreign_backup[1024];
 	const char unknown[] = "PIERO-COPY-RECEIPTS 99\nopaque bytes\n";
 	CHECK(p0_lab_path(&lab, L"foreign.txt", foreign, 1024));
-	CHECK(p0_lab_path(&lab, L"foreign.txt.legacy.bak", foreign_backup, 1024));
+	CHECK(p0_lab_path(
+	        &lab, L"foreign.txt.legacy.bak", foreign_backup, 1024));
 	CHECK(write_bytes(foreign, unknown, sizeof unknown - 1));
 	CHECK(wf_cj_prepare(foreign, &error));
 	CHECK(same_bytes(foreign_backup, unknown, sizeof unknown - 1));

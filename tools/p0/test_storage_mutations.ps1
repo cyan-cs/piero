@@ -1,14 +1,15 @@
-param([Parameter(Mandatory)][string]$Compiler,[Parameter(Mandatory)][string]$Build,
+[CmdletBinding(DefaultParameterSetName='Run')]
+param([Parameter(Mandatory,ParameterSetName='Check')][switch]$CheckOnly,[Parameter(Mandatory,ParameterSetName='Run')][string]$Compiler,[Parameter(Mandatory,ParameterSetName='Run')][string]$Build,
   [ValidateSet('Debug','Release')][string]$Configuration='Debug', [string]$Evidence)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../wf_toolchain.ps1')
 . (Join-Path $PSScriptRoot 'owned_test_sources.ps1')
-Initialize-WfToolchain
+if(!$CheckOnly){Initialize-WfToolchain}
 . (Join-Path $PSScriptRoot 'wf_sanitizer.ps1')
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$buildRoot=(Resolve-Path -LiteralPath $Build).Path
-$san=Get-WfSanitizer $Compiler $buildRoot
-$root=Join-Path $buildRoot ('mutations-'+[guid]::NewGuid().ToString('N'))
+if(!$CheckOnly){$buildRoot=(Resolve-Path -LiteralPath $Build).Path}
+if(!$CheckOnly){$san=Get-WfSanitizer $Compiler $buildRoot}
+if(!$CheckOnly){$root=Join-Path $buildRoot ('mutations-'+[guid]::NewGuid().ToString('N'))}
 $mutants = @(
   @{Name='temp_durability'; File='owned'; Old='!r->temp_id_durable'; New='0'; Test='unit'},
   @{Name='uuid'; File='owned'; Old='memcmp(r->intent_txn, r->txn, 16)'; New='0'; Test='unit'},
@@ -25,8 +26,14 @@ $mutants = @(
   @{Name='retry_schedule'; File='owned'; Old='{0, 50, 100, 200, 400, 800}'; New='{0, 50, 100, 200, 401, 800}'; Test='faults'},
   @{Name='closed_kind'; File='owned'; Old='!out || WF_OWNED_COPY_PAYLOAD != kind'; New='!out || 0'; Test='faults'}
 )
+Assert-WfMutationNames ($mutants | ForEach-Object {$_.name})
 $results=@()
 foreach($m in $mutants){
+  if($CheckOnly){
+    $paths=if($m.file -eq 'owned'){@(Get-WfOwnedSources $repo)}else{@(Join-Path $repo 'src/path/wf_canonical_win.c')}
+    $null=Get-WfOwnedMutation $paths $m.old $m.new
+    continue
+  }
   $dir=Join-Path $root $m.name
   $sources=@(Copy-WfOwnedSources $repo (Join-Path $dir 'src'))
   $ownedFile=Join-Path $dir 'src/fs/owned_delete.c'
@@ -59,4 +66,5 @@ foreach($m in $mutants){
   & $exe @testArgs *> (Join-Path $dir 'test.log')
   $results += Test-WfMutant $m.name $dir $LASTEXITCODE
 }
+if($CheckOnly){Write-Host "Mutation anchors (storage): $($mutants.Count) valid";return}
 exit (Complete-WfMutations $results $root $Evidence)

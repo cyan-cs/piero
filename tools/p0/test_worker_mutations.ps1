@@ -1,21 +1,24 @@
-param([Parameter(Mandatory)][string]$Compiler,[Parameter(Mandatory)][string]$Build,
+[CmdletBinding(DefaultParameterSetName='Run')]
+param([Parameter(Mandatory,ParameterSetName='Check')][switch]$CheckOnly,[Parameter(Mandatory,ParameterSetName='Run')][string]$Compiler,[Parameter(Mandatory,ParameterSetName='Run')][string]$Build,
   [ValidateSet('Debug','Release')][string]$Configuration='Debug')
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../wf_toolchain.ps1')
 . (Join-Path $PSScriptRoot 'wf_mutation_text.ps1')
-Initialize-WfToolchain
+if(!$CheckOnly){Initialize-WfToolchain}
 . (Join-Path $PSScriptRoot 'wf_sanitizer.ps1')
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$buildRoot=(Resolve-Path -LiteralPath $Build).Path
-$san=Get-WfSanitizer $Compiler $buildRoot
-$root=Join-Path $buildRoot ('worker-mutants-'+[guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $root | Out-Null
+if(!$CheckOnly){$buildRoot=(Resolve-Path -LiteralPath $Build).Path}
+if(!$CheckOnly){$san=Get-WfSanitizer $Compiler $buildRoot}
+if(!$CheckOnly){$root=Join-Path $buildRoot ('worker-mutants-'+[guid]::NewGuid().ToString('N'))}
+if(!$CheckOnly){New-Item -ItemType Directory -Path $root | Out-Null}
 $results=@()
+$checked=0
 $workers=@(
   @{name='xfer';file='src/xfer/wf_xferworker.c';test='tests/test_xfer_lifetime.c';macro='WF_XFERWORKER_SOURCE';core=$true;coreInTest=$true},
   @{name='preview';file='src/preview/wf_previewworker.c';test='tests/test_preview_lifetime.c';macro='WF_PREVIEWWORKER_SOURCE';core=$true},
   @{name='fs';file='src/fs/wf_fsworker.c';test='tests/test_fs_lifetime.c';macro='WF_FSWORKER_SOURCE';core=$true}
 )
+Assert-WfMutationNames ($workers | ForEach-Object {$_.name})
 foreach($worker in $workers){
   $original=[IO.File]::ReadAllText((Join-Path $repo $worker.file)).Replace("`r`n","`n")
   $coreFile='src/async/wf_workcore.c'
@@ -37,14 +40,15 @@ foreach($worker in $workers){
   if($worker.name -eq 'xfer'){
     $mutants+=@{name='replacement_count';old='w->core.stats.superseded_requests++;';new='(void)w->core.stats.superseded_requests;'}
   }
+  Assert-WfMutationNames ($mutants | ForEach-Object {$_.name})
   foreach($mutant in $mutants){
     $name=$worker.name+'_'+$mutant.name
     $inCore=('core' -eq $mutant.target)
     $text=if($inCore){$coreOriginal}else{$original}
-    if((Measure-WfAnchor $text $mutant.old) -ne 1){throw "Mutation anchor mismatch: $name"}
+    $source=Edit-WfCheckedAnchor $text $mutant.old $mutant.new $name
+    if($CheckOnly){$checked++; continue}
     $dir=Join-Path $root $name
     New-Item -ItemType Directory -Path $dir | Out-Null
-    $source=Edit-WfAnchor $text $mutant.old $mutant.new
     $base=Split-Path -Parent (Join-Path $repo $(if($inCore){$coreFile}else{$worker.file}))
     $source=[regex]::Replace($source,'#include "([^"]+)"',{param($match)
       '#include "'+([IO.Path]::GetFullPath((Join-Path $base $match.Groups[1].Value))).Replace('\','/')+'"'
@@ -73,4 +77,5 @@ foreach($worker in $workers){
     $results += Test-WfMutant $name $dir $LASTEXITCODE
   }
 }
+if($CheckOnly){Write-Host "Mutation anchors (worker): $checked valid";return}
 exit (Complete-WfMutations $results $root $null)

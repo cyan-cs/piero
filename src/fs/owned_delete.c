@@ -181,6 +181,29 @@ WfOwnedResult wf_owned_delete(WfVerifiedOwned *owned, WfOwnedReport *report)
 	        "handle disposition failed; object retained", error);
 }
 
+bool wf_owned_delete_update_file(HANDLE file, const FILE_ID_INFO *proved)
+{
+	FILE_ID_INFO id;
+	FILE_ATTRIBUTE_TAG_INFO tag;
+	FILE_STANDARD_INFO info;
+	FILE_DISPOSITION_INFO remove = {TRUE};
+	return proved && GetFileType(file) == FILE_TYPE_DISK &&
+	        GetFileInformationByHandleEx(
+	                file, FileIdInfo, &id, sizeof id) &&
+	        !memcmp(&id, proved, sizeof id) &&
+	        GetFileInformationByHandleEx(
+	                file, FileAttributeTagInfo, &tag, sizeof tag) &&
+	        !(tag.FileAttributes &
+	                (FILE_ATTRIBUTE_DIRECTORY |
+	                        FILE_ATTRIBUTE_REPARSE_POINT)) &&
+	        GetFileInformationByHandleEx(
+	                file, FileStandardInfo, &info, sizeof info) &&
+	        !info.Directory && !info.DeletePending &&
+	        info.NumberOfLinks == 1 &&
+	        SetFileInformationByHandle(
+	                file, FileDispositionInfo, &remove, sizeof remove);
+}
+
 WfOwnedResult wf_owned_delete_save_temp(
         const wchar_t *path, const FILE_ID_INFO *created, WfOwnedReport *report)
 {

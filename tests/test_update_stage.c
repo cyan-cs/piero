@@ -29,7 +29,7 @@ int main(void)
 	CHECK(!wf_update_stage_open(&stage, root, "v2.1.0", "..\\evil.exe", 3));
 	CHECK(!wf_update_stage_open(&stage, root, "v2.1.0", WF_UPDATE_PORTABLE,
 	        WF_UPDATE_ASSET_MAX + 1));
-	for (unsigned i = 0; i < 5; i++) {
+	for (unsigned i = 0; i < 6; i++) {
 		if (!wf_update_stage_open(
 		            &stage, root, "v2.1.0", WF_UPDATE_PORTABLE, 3)) {
 			CHECK_FAIL("could not open private update stage");
@@ -45,6 +45,9 @@ int main(void)
 		        put == (i == 0 ? 2u : 3u));
 		CHECK(wf_update_stage_publish(&stage, &asset,
 		              i == 2 ? cancel : NULL, NULL) == (i == 3));
+		if (i == 5) {
+			stage.created.FileId.Identifier[0] ^= 1;
+		}
 		wf_update_stage_close(&stage);
 		if (i == 3) {
 			CHECK(p0_area_track(lab.area,
@@ -55,8 +58,14 @@ int main(void)
 		        (i >= 3));
 		WIN32_FIND_DATAW found;
 		HANDLE partial = FindFirstFileW(matches, &found);
-		CHECK(partial == INVALID_HANDLE_VALUE);
+		CHECK((partial != INVALID_HANDLE_VALUE) == (i == 5));
 		if (partial != INVALID_HANDLE_VALUE) {
+			wchar_t relative[320];
+			CHECK(swprintf(relative,
+			              sizeof relative / sizeof *relative,
+			              L"state\\updates\\%ls",
+			              found.cFileName) > 0);
+			CHECK(p0_area_track(lab.area, relative, 0));
 			FindClose(partial);
 		}
 	}

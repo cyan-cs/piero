@@ -8,6 +8,7 @@
 
 #include "archive/wf_archive.h"
 #include "base/wf_macro.h"
+#include "fs/owned_delete.h"
 #include "path/cwd_neutralize.h"
 #include "path/wf_name.h"
 #include "path/wf_path.h"
@@ -17,11 +18,12 @@ typedef struct
 	const wchar_t *root;
 	wchar_t *dirs[2];
 	WfUpdateBundle *bundle;
+	FILE_ID_INFO *prune_ids;
 	HANDLE file;
 	SECURITY_ATTRIBUTES security;
 	unsigned mandatory;
 	size_t files[3];
-	bool create, prune, failed;
+	bool create, failed;
 } BundleRead;
 
 static HANDLE open_plain(const wchar_t *path,
@@ -101,8 +103,8 @@ static WfExtractAct begin_file(void *ctx,
 	                WF_OK) {
 		return WF_EX_ABORT;
 	}
-	b->file = open_plain(
-	        path, false, b->prune, b->create ? &b->security : NULL);
+	b->file = open_plain(path, false, b->prune_ids != NULL,
+	        b->create ? &b->security : NULL);
 	free(path);
 	if (b->file == INVALID_HANDLE_VALUE) {
 		return WF_EX_ABORT;
@@ -110,7 +112,12 @@ static WfExtractAct begin_file(void *ctx,
 	if (!b->create) {
 		LARGE_INTEGER actual;
 		if (!GetFileSizeEx(b->file, &actual) || actual.QuadPart < 0 ||
-		        (uint64_t)actual.QuadPart != size) {
+		        (uint64_t)actual.QuadPart != size ||
+		        (b->prune_ids &&
+		                !GetFileInformationByHandleEx(b->file,
+		                        FileIdInfo,
+		                        &b->prune_ids[b->bundle->count],
+		                        sizeof(FILE_ID_INFO)))) {
 			CloseHandle(b->file);
 			b->file = INVALID_HANDLE_VALUE;
 			return WF_EX_ABORT;
@@ -200,7 +207,7 @@ static bool count_entries(const wchar_t *path, size_t expected)
 static bool bundle_open(const wchar_t *zip,
         const wchar_t *root,
         bool create,
-        bool prune,
+        FILE_ID_INFO *prune_ids,
         WfUpdateBundle *bundle)
 {
 	const wchar_t *selection[] = {L""};
@@ -211,7 +218,7 @@ static bool bundle_open(const wchar_t *zip,
 	        .bundle = bundle,
 	        .file = INVALID_HANDLE_VALUE,
 	        .create = create,
-	        .prune = prune};
+	        .prune_ids = prune_ids};
 	WfExtractSink sink = {.ctx = &b,
 	        .dir = directory,
 	        .file_begin = begin_file,
@@ -283,22 +290,22 @@ bool wf_update_bundle_open(const wchar_t *zip,
         bool create,
         WfUpdateBundle *bundle)
 {
-	return bundle_open(zip, root, create, false, bundle);
+	return bundle_open(zip, root, create, NULL, bundle);
 }
 
 bool wf_update_bundle_prune(const wchar_t *zip, const wchar_t *root)
 {
 	WfUpdateBundle bundle;
-	if (!bundle_open(zip, root, false, true, &bundle)) {
+	FILE_ID_INFO ids[WF_ARRAY_LEN(bundle.pins)];
+	if (!bundle_open(zip, root, false, ids, &bundle)) {
 		return false;
 	}
-	FILE_DISPOSITION_INFO remove = {TRUE};
 	bool ok = true;
 	/* The root and its two immediate directories precede the file pins. */
 	while (bundle.count > 3) {
 		HANDLE file = bundle.pins[--bundle.count];
-		BOOL removed = SetFileInformationByHandle(
-		        file, FileDispositionInfo, &remove, sizeof remove);
+		bool removed =
+		        wf_owned_delete_update_file(file, &ids[bundle.count]);
 		CloseHandle(file);
 		if (!removed) {
 			ok = false;

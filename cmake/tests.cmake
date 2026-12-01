@@ -24,7 +24,8 @@ add_executable(test_update_stage tests/test_update_stage.c
 target_include_directories(test_update_stage PRIVATE tests src)
 target_link_libraries(test_update_stage PRIVATE wfcore wfstorage wfhash p0_lab advapi32 bcrypt)
 add_test(NAME update_stage COMMAND test_update_stage)
-set_tests_properties(update_stage PROPERTIES LABELS non-destructive TIMEOUT 30)
+set_tests_properties(update_stage PROPERTIES LABELS non-destructive TIMEOUT 30
+  RESOURCE_LOCK wf_dos_drive)
 add_executable(test_update_bundle tests/test_update_bundle.c
   src/update/wf_update_bundle_win.c src/update/wf_update_apply_win.c
   src/update/wf_update_signature_win.c src/update/wf_update_stage_win.c
@@ -33,7 +34,8 @@ target_include_directories(test_update_bundle PRIVATE tests src)
 target_link_libraries(test_update_bundle PRIVATE
   wfcore wfstate wfarchive wfstorage wfhash p0_lab advapi32 bcrypt shell32 ole32)
 add_test(NAME update_bundle COMMAND test_update_bundle)
-set_tests_properties(update_bundle PROPERTIES LABELS non-destructive TIMEOUT 30)
+set_tests_properties(update_bundle PROPERTIES LABELS non-destructive TIMEOUT 30
+  RESOURCE_LOCK wf_dos_drive)
 add_executable(test_update_host tests/update_test_host.c
   src/update/wf_update_bundle_win.c src/update/wf_update_apply_win.c
   src/update/wf_update_stage_win.c src/config/wf_config_win.c

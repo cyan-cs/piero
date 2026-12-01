@@ -32,28 +32,33 @@ static void make_names(void)
 
 static void put_raw(const wchar_t *file, const char *bytes)
 {
-	HANDLE h = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
-	        FILE_ATTRIBUTE_NORMAL, NULL);
-	DWORD n;
+	HANDLE h = CreateFileW(file, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+	        CREATE_ALWAYS,
+	        FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED,
+	        NULL);
+	DWORD len = (DWORD)strlen(bytes), n;
 
-	CHECK(INVALID_HANDLE_VALUE != h);
-	if (INVALID_HANDLE_VALUE != h) {
-		WriteFile(h, bytes, (DWORD)strlen(bytes), &n, NULL);
-		CloseHandle(h);
+	if (INVALID_HANDLE_VALUE == h) {
+		fprintf(stderr, "cannot write slot fixture %ls: Win32=%lu\n",
+		        file, GetLastError());
+		CHECK(INVALID_HANDLE_VALUE != h);
+		return;
 	}
+	CHECK(WriteFile(h, bytes, len, &n, NULL) && n == len);
+	CloseHandle(h);
 }
 
 static const wchar_t *const files[2] = {file_a, file_b};
 
 /* The text a reader would trust now, or NULL. */
-static char *newest(void)
+static char *newest(const wchar_t *const pair[2])
 {
 	WfSlotFile s[2];
 	char *text = NULL;
 	int pick;
 
-	wf_slotfile_read(file_a, MAGIC, LIMIT, &s[0]);
-	wf_slotfile_read(file_b, MAGIC, LIMIT, &s[1]);
+	wf_slotfile_read(pair[0], MAGIC, LIMIT, &s[0]);
+	wf_slotfile_read(pair[1], MAGIC, LIMIT, &s[1]);
 	pick = wf_slotfile_pick(&s[0], &s[1]);
 	if (pick >= 0) {
 		text = _strdup(s[pick].body);
@@ -70,18 +75,18 @@ static void a_record_round_trips_and_the_newest_wins(void)
 	CHECK(WF_OK ==
 	        wf_slotfile_write(
 	                files, MAGIC, "x one\n", "y two\n", "first", 5, LIMIT));
-	got = newest();
+	got = newest(files);
 	CHECK(got && !strcmp(got, "first"));
 	free(got);
 	CHECK(WF_OK ==
 	        wf_slotfile_write(
 	                files, MAGIC, NULL, NULL, "second", 6, LIMIT));
-	got = newest();
+	got = newest(files);
 	CHECK(got && !strcmp(got, "second"));
 	free(got);
 	CHECK(WF_OK ==
 	        wf_slotfile_write(files, MAGIC, NULL, NULL, "", 0, LIMIT));
-	got = newest();
+	got = newest(files);
 	CHECK(got && !*got); /* an empty body is a record too */
 	free(got);
 }
@@ -124,7 +129,7 @@ static void a_cut_short_slot_is_ignored_and_the_other_is_kept(void)
 	/* the newer one is cut short: its size says 5, only 2 bytes are there */
 	put_raw(file_a, MAGIC "\nseq 99\nsize 5\n--\nne");
 	put_raw(file_b, MAGIC "\nseq 1\nsize 4\n--\nkeep");
-	got = newest();
+	got = newest(files);
 	CHECK(got && !strcmp(got, "keep"));
 	free(got);
 	wf_slotfile_read(file_a, MAGIC, LIMIT, &s);
@@ -132,7 +137,7 @@ static void a_cut_short_slot_is_ignored_and_the_other_is_kept(void)
 	/* the next write goes over the cut-short slot, not the whole one */
 	CHECK(WF_OK ==
 	        wf_slotfile_write(files, MAGIC, NULL, NULL, "after", 5, LIMIT));
-	got = newest();
+	got = newest(files);
 	CHECK(got && !strcmp(got, "after"));
 	free(got);
 }
@@ -283,13 +288,13 @@ static void the_generation_number_never_wraps(void)
 	DeleteFileW(file_b);
 	CHECK(WF_E_RANGE ==
 	        wf_slotfile_write(files, MAGIC, NULL, NULL, "NEW", 3, LIMIT));
-	text = newest();
+	text = newest(files);
 	CHECK(text && !strcmp(text, "OLD"));
 	free(text);
 	put_raw(file_a, MAGIC "\nseq -1\nsize 3\n--\nOLD");
 	CHECK(WF_OK ==
 	        wf_slotfile_write(files, MAGIC, NULL, NULL, "NEW", 3, LIMIT));
-	text = newest();
+	text = newest(files);
 	CHECK(text && !strcmp(text, "NEW"));
 	free(text);
 }
@@ -387,33 +392,35 @@ static void a_header_that_repeats_a_field_is_not_a_record(void)
 	char *text;
 
 	for (size_t i = 0; i < sizeof twice / sizeof *twice; i++) {
-		DeleteFileW(file_b);
-		put_raw(file_a, twice[i]);
-		text = newest();
-		CHECK(NULL == text); /* read: nothing is whole */
+		wchar_t a[MAX_PATH + 24], b[MAX_PATH + 24];
+		const wchar_t *const pair[2] = {a, b};
+		WfSlotFile s;
+		swprintf(a, MAX_PATH + 24, L"%ls-%zu", file_a, i);
+		swprintf(b, MAX_PATH + 24, L"%ls-%zu", file_b, i);
+		put_raw(a, twice[i]);
+		text = newest(pair);
+		CHECK(NULL == text);
 		free(text);
 		/* write: the slot is taken as not whole, so it is the one written, and
 		 * the number goes on from nothing, not from the 99 it claimed */
 		CHECK(WF_OK ==
 		        wf_slotfile_write(
-		                files, MAGIC, NULL, NULL, "NEW", 3, LIMIT));
-		text = newest();
+		                pair, MAGIC, NULL, NULL, "NEW", 3, LIMIT));
+		text = newest(pair);
 		CHECK(text && !strcmp(text, "NEW"));
 		free(text);
-		{
-			WfSlotFile s;
-
-			wf_slotfile_read(file_a, MAGIC, LIMIT, &s);
-			CHECK(s.whole && 1 == s.seq);
-			wf_slotfile_free(&s);
-		}
+		wf_slotfile_read(a, MAGIC, LIMIT, &s);
+		CHECK(s.whole && 1 == s.seq);
+		wf_slotfile_free(&s);
+		DeleteFileW(a);
+		DeleteFileW(b);
 	}
 	/* once each, as written, it is read as before */
 	put_raw(file_a,
 	        MAGIC "\n"
 	              "seq 5\nsize 3\n--\nOLD");
 	DeleteFileW(file_b);
-	text = newest();
+	text = newest(files);
 	CHECK(text && !strcmp(text, "OLD"));
 	free(text);
 }

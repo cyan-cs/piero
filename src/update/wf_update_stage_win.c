@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "base/wf_macro.h"
+#include "fs/owned_delete.h"
 #include "fs/wf_fileops_win.h"
 #include "path/cwd_neutralize.h"
 #include "path/wf_canonical_win.h"
@@ -35,7 +36,7 @@ bool wf_update_stage_open(WfUpdateStage *stage,
 	bool ok = false;
 
 	*stage = (WfUpdateStage){
-	        INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE, NULL};
+	        .file = INVALID_HANDLE_VALUE, .folder = INVALID_HANDLE_VALUE};
 	if (!state || !tag || tag[0] != 'v' ||
 	        !wf_update_newer("0.0.0-0", tag) || !name ||
 	        (strcmp(name, WF_UPDATE_PORTABLE) &&
@@ -73,7 +74,10 @@ bool wf_update_stage_open(WfUpdateStage *stage,
 	stage->file = CreateFileW(temporary,
 	        GENERIC_READ | GENERIC_WRITE | DELETE, 0, &security, CREATE_NEW,
 	        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-	ok = stage->file != INVALID_HANDLE_VALUE;
+	ok = stage->file != INVALID_HANDLE_VALUE &&
+	        GetFileInformationByHandleEx(stage->file, FileIdInfo,
+	                &stage->created, sizeof stage->created);
+	stage->created_known = ok;
 done:
 	if (folder_sd) {
 		LocalFree(folder_sd);
@@ -156,9 +160,10 @@ bool wf_update_stage_publish(WfUpdateStage *stage,
 void wf_update_stage_close(WfUpdateStage *stage)
 {
 	if (stage->file != INVALID_HANDLE_VALUE) {
-		FILE_DISPOSITION_INFO remove = {TRUE};
-		(void)SetFileInformationByHandle(stage->file,
-		        FileDispositionInfo, &remove, sizeof remove);
+		if (stage->created_known) {
+			(void)wf_owned_delete_update_file(
+			        stage->file, &stage->created);
+		}
 		CloseHandle(stage->file);
 	}
 	if (stage->folder != INVALID_HANDLE_VALUE) {
@@ -166,5 +171,5 @@ void wf_update_stage_close(WfUpdateStage *stage)
 	}
 	free(stage->destination);
 	*stage = (WfUpdateStage){
-	        INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE, NULL};
+	        .file = INVALID_HANDLE_VALUE, .folder = INVALID_HANDLE_VALUE};
 }

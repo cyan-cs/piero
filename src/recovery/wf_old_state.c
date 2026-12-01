@@ -59,15 +59,13 @@ void wf_state_look_copy_journal(WfStateReport *r, const wchar_t *path)
 {
 	WfCopyJournalInfo inventory = {0};
 
-	if (!wf_cj_inspect(path, &inventory)) {
+	if (!wf_cj_inspect(path, &inventory) ||
+	        WF_CJ_INVALID == inventory.format) {
 		r->copy_invalid = true;
 		r->error = inventory.error;
 	} else if (WF_CJ_LEGACY == inventory.format) {
 		r->copy_legacy = true;
 		r->unresolved += inventory.legacy_unresolved;
-	} else if (WF_CJ_INVALID == inventory.format) {
-		r->copy_invalid = true;
-		r->error = inventory.error;
 	} else if (inventory.records) {
 		r->receipts = true;
 	}

@@ -1,14 +1,15 @@
-param([Parameter(Mandatory)][string]$Compiler,[Parameter(Mandatory)][string]$Build,
+[CmdletBinding(DefaultParameterSetName='Run')]
+param([Parameter(Mandatory,ParameterSetName='Check')][switch]$CheckOnly,[Parameter(Mandatory,ParameterSetName='Run')][string]$Compiler,[Parameter(Mandatory,ParameterSetName='Run')][string]$Build,
   [ValidateSet('Debug','Release')][string]$Configuration='Debug', [string]$Evidence)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../wf_toolchain.ps1')
 . (Join-Path $PSScriptRoot 'owned_test_sources.ps1')
-Initialize-WfToolchain
+if(!$CheckOnly){Initialize-WfToolchain}
 . (Join-Path $PSScriptRoot 'wf_sanitizer.ps1')
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$buildRoot=(Resolve-Path -LiteralPath $Build).Path
-$san=Get-WfSanitizer $Compiler $buildRoot
-$root=Join-Path $buildRoot ('log-mutations-'+[guid]::NewGuid().ToString('N'))
+if(!$CheckOnly){$buildRoot=(Resolve-Path -LiteralPath $Build).Path}
+if(!$CheckOnly){$san=Get-WfSanitizer $Compiler $buildRoot}
+if(!$CheckOnly){$root=Join-Path $buildRoot ('log-mutations-'+[guid]::NewGuid().ToString('N'))}
 $mutants=@(
   @{name='record_crc';old='if (!wf_diag_records_valid(bytes, size)) { return 0; }';new='if ((wf_diag_records_valid(bytes, size), 0)) { return 0; }'},
   @{name='header_crc';old='header.crc32 != wf_diag_header_crc(&header, o->parent_path)';new='0'},
@@ -26,8 +27,14 @@ $mutants=@(
   @{name='reserved';old='header.reserved ||';new='0 ||'},
   @{name='utf8';old='if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)bytes, (int)record.bytes, NULL, 0))';new='if ((MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)bytes, (int)record.bytes, NULL, 0), 0))'}
 )
+Assert-WfMutationNames ($mutants | ForEach-Object {$_.name})
 $results=@()
 foreach($m in $mutants){
+  if($CheckOnly){
+    $paths=@(Join-Path $repo ('src/fs/'+$(if($m.name -eq 'single_link'){'owned_common.c'}else{'owned_log.c'})))
+    $null=Get-WfOwnedMutation $paths $m.old $m.new
+    continue
+  }
   $dir=Join-Path $root $m.name
   $sources=@(Copy-WfOwnedSources $repo (Join-Path $dir 'src'))
   $ownedFile=Join-Path $dir 'src/fs/owned_delete.c'
@@ -50,4 +57,5 @@ foreach($m in $mutants){
   & $exe @testArgs *> (Join-Path $dir 'test.log')
   $results += Test-WfMutant $m.name $dir $LASTEXITCODE
 }
+if($CheckOnly){Write-Host "Mutation anchors (log): $($mutants.Count) valid";return}
 exit (Complete-WfMutations $results $root $Evidence)

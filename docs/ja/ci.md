@@ -128,6 +128,12 @@ Mutationの組み分けには過去の実行時間を使い、ホスト上で11�
 VMの電源遮断は別の試験です。
 既存のホスト前提条件付きテストのうち、`ci-host-optional`付きのものだけSKIPを許容します。
 結果はSKIPとして残り、パッケージジョブは続行できます。テストを追加する際は
+`tools/p0/check_mutation_anchors.ps1` は、対象ソース、置換件数、CTest のグループを
+コンパイルなしで検査します。Validation は Windows のビルドマトリクスより先にこの検査を実行します。
+
+Update validation は `main` への push でも実行します。リリース用のパッケージ作成には、
+同じコミットで一時テスト鍵を使った更新検証の成功が必要です。
+
 `cmake/ci_test_groups.cmake`で分類し、依存するテストやFixtureは同じグループに入れます。
 未分類テストはホスト上での検証を失敗させます。ローカルで全件を実行する場合は
 `-TestGroup`を省略します。個別に実行する場合は`-TestGroup core`などを指定します。

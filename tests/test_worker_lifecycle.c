@@ -935,14 +935,23 @@ int main(void)
 	}
 	make_fixtures();
 	for (size_t i = 0; i < WF_ARRAY_LEN(kinds); i++) {
+		printf("WORKER %s: handle and thread teardown\n",
+		        kinds[i].name);
+		fflush(stdout);
 		a_worker_comes_and_goes_without_leaving_a_thread_or_a_handle(
 		        &kinds[i]);
+		puts("WORKER active request cycles");
+		fflush(stdout);
 		a_worker_is_used_released_and_made_again(&kinds[i], 150);
 		a_worker_with_work_or_an_answer_waiting_is_not_idle(&kinds[i]);
+		puts("WORKER unread answer and failed starts");
+		fflush(stdout);
 		a_worker_holding_an_answer_is_not_idle(&kinds[i]);
 		a_start_that_fails_leaves_nothing_and_can_be_tried_again(
 		        &kinds[i]);
 	}
+	puts("WORKER superseded result and final teardown");
+	fflush(stdout);
 	an_older_answer_never_reaches_a_newer_request();
 	a_worker_that_was_never_started_is_stopped_as_nothing();
 	CHECK(0 == p0_lab_close(&lab, 0 != wf_test_failures));

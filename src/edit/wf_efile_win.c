@@ -608,6 +608,12 @@ static enum
 static WfEfileJournalGate journal_gate = WF_EFJ_UNKNOWN;
 static DWORD journal_gate_error;
 
+static bool journal_unavailable(const WfCopyJournal *journal)
+{
+	return JOURNAL_MISSING == journal_mode ||
+	        (JOURNAL_ON == journal_mode && !journal);
+}
+
 void wf_efile_set_journal(const wchar_t *path)
 {
 	journal_gate = WF_EFJ_UNKNOWN;
@@ -764,7 +770,7 @@ static WfStatus save_new(const wchar_t *path,
 	if (wf_cj_history_conflicts(path, NULL, false)) {
 		return sv(out, WF_SV_UNSAFE, ERROR_TRANSACTIONAL_CONFLICT,
 		        "the name may be needed for recovery; choose a new "
-			"name");
+		        "name");
 	}
 	s = encode_for_save(utf8, n, enc, &bytes, &bytes_n, out);
 	if (WF_OK != s || WF_SV_ENCODE == out->verdict) {
@@ -867,8 +873,7 @@ WfStatus wf_efile_save_new(const wchar_t *path,
 	if (JOURNAL_ON == journal_mode) {
 		jr = wf_cj_open_why(journal_path, &why, &error);
 	}
-	if (JOURNAL_MISSING == journal_mode ||
-	        (JOURNAL_ON == journal_mode && !jr)) {
+	if (journal_unavailable(jr)) {
 		return journal_refusal(out, why, error, false);
 	}
 	status = save_new(path, utf8, n, enc, jr, out);
@@ -1079,7 +1084,7 @@ static WfStatus wsl_save_over(const wchar_t *path,
 			s = sv(out, WF_SV_RECOVERY,
 			        ERROR_TRANSACTIONAL_CONFLICT,
 			        "the name may be needed for recovery; choose a "
-				"new name");
+			        "new name");
 			goto done;
 		}
 		if (!wf_cj_aside(jr, path, backup, &was->id)) {
@@ -1307,7 +1312,7 @@ WfStatus wf_efile_save_over(const wchar_t *path,
 	if (wf_cj_history_conflicts(path, &was->id, true)) {
 		return sv(out, WF_SV_RECOVERY, ERROR_TRANSACTIONAL_CONFLICT,
 		        "the name may be needed for recovery; choose a new "
-			"name");
+		        "name");
 	}
 	s = encode_for_save(utf8, n, enc, &bytes, &bytes_n, out);
 	if (WF_OK != s || WF_SV_ENCODE == out->verdict) {
@@ -1322,8 +1327,7 @@ WfStatus wf_efile_save_over(const wchar_t *path,
 			jr = wf_cj_open_why(
 			        journal_path, &open_why, &open_error);
 		}
-		if (JOURNAL_MISSING == journal_mode ||
-		        (JOURNAL_ON == journal_mode && !jr)) {
+		if (journal_unavailable(jr)) {
 			s = journal_refusal(out, open_why, open_error, false);
 		} else {
 			s = wsl_save_over(
@@ -1369,7 +1373,7 @@ WfStatus wf_efile_save_over(const wchar_t *path,
 	if (wf_cj_history_conflicts(backup, NULL, false)) {
 		s = sv(out, WF_SV_RECOVERY, ERROR_TRANSACTIONAL_CONFLICT,
 		        "the name may be needed for recovery; choose a new "
-			"name");
+		        "name");
 		goto done;
 	}
 	error = 0;
@@ -1472,8 +1476,7 @@ WfStatus wf_efile_save_over(const wchar_t *path,
 			open_error = GetLastError();
 		}
 	}
-	if (JOURNAL_MISSING == journal_mode ||
-	        (JOURNAL_ON == journal_mode && (!jr || recording_failed))) {
+	if (journal_unavailable(jr) || recording_failed) {
 		CloseHandle(oh);
 		CloseHandle(h);
 		drop_temp(tmp, &created, out);

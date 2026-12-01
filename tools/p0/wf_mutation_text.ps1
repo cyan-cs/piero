@@ -54,6 +54,57 @@ function Edit-WfAnchor([string]$Source,[string]$Old,[string]$New) {
   [regex]::Replace($Source,(Get-WfAnchorPattern $Old),$New.Replace('$','$$'))
 }
 
+function Edit-WfCheckedAnchor([string]$Source,[string]$Old,[string]$New,
+    [string]$Name,[int]$Expected=1) {
+  $pattern=[regex](Get-WfAnchorPattern $Old)
+  $actual=$pattern.Matches($Source).Count
+  if($actual -ne $Expected){throw "Mutation edit count $actual for $Name, expected $Expected"}
+  $edited=$pattern.Replace($Source,$New.Replace('$','$$'))
+  if($edited -ceq $Source){throw "Mutation $Name does not change the source"}
+  $edited
+}
+
+function Assert-WfMutationNames($Names) {
+  $seen=@{}
+  foreach($name in $Names){
+    if(!$name -or $seen.ContainsKey($name)){throw "Invalid or duplicate mutation name: $name"}
+    $seen[$name]=$true
+  }
+}
+
+function Test-WfMutationTable($Mutants,[string]$Repository,[string]$Suite) {
+  Assert-WfMutationNames ($Mutants | ForEach-Object {$_.name})
+  $groups=[IO.File]::ReadAllText((Join-Path $Repository 'cmake/ci_test_groups.cmake'))
+  $registration=[IO.File]::ReadAllText((Join-Path $Repository 'cmake/tests.cmake'))
+  if($Suite -eq 'gate'){
+    $hostSource=(Get-ChildItem -LiteralPath (Join-Path $Repository 'tools/p0') -Filter 'p0_*.c' |
+        ForEach-Object {[IO.File]::ReadAllText($_.FullName)}) -join "`n"
+  }
+  $problems=@(foreach($m in $Mutants) {
+    try {
+      if($Suite -eq 'release'){
+        if(!(Test-Path -LiteralPath (Join-Path $Repository $m.test) -PathType Leaf)){
+          throw "Missing mutation test: $($m.test)"
+        }
+        $target=[IO.Path]::GetFileNameWithoutExtension($m.test)
+        if($groups -notmatch "\brelease_mutations_$target\b" -or
+            $registration -notmatch 'NAME release_mutations_\$\{mutant_test_name\}'){
+          throw "Missing CTest mutation group: $target"
+        }
+      } elseif($Suite -eq 'gate'){
+        if(!$hostSource.Contains($m.only)){throw "Missing gate case: $($m.only)"}
+        if($groups -notmatch '\bstate_gate_mutations\b' -or
+            $registration -notmatch 'NAME state_gate_mutations\b'){throw 'Missing gate CTest group'}
+      }
+      $source=[IO.File]::ReadAllText((Join-Path $Repository $m.file))
+      $expected=if($m.expectedCount){$m.expectedCount}else{1}
+      $null=Edit-WfCheckedAnchor $source $m.old $m.new $m.name $expected
+    } catch { $_.Exception.Message }
+  })
+  if($problems.Count){throw ($problems -join [Environment]::NewLine)}
+  Write-Host "Mutation anchors ($Suite): $($Mutants.Count) valid"
+}
+
 # Only an intact, completed control receipt can establish PASS or SKIP.
 function Get-WfControlVerdict($Receipt) {
   foreach($field in 'state','error','exit_code') {

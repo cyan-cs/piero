@@ -1,4 +1,4 @@
-param(
+param([switch]$CheckOnly,
   [string]$Compiler = 'clang-cl',
   [string]$Build = 'out/verify-agent',
   [string]$Configuration = 'Release'
@@ -10,12 +10,12 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../wf_toolchain.ps1')
 . (Join-Path $PSScriptRoot 'wf_mutation_text.ps1')
 . (Join-Path $PSScriptRoot 'wf_sanitizer.ps1')
-Initialize-WfToolchain
+if(!$CheckOnly){Initialize-WfToolchain}
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$buildRoot = [IO.Path]::GetFullPath($Build)
-$san = Get-WfSanitizer $Compiler $buildRoot
-$root = Join-Path $buildRoot ('verify-mutants-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $root -Force | Out-Null
+if(!$CheckOnly){$buildRoot = [IO.Path]::GetFullPath($Build)}
+if(!$CheckOnly){$san = Get-WfSanitizer $Compiler $buildRoot}
+if(!$CheckOnly){$root = Join-Path $buildRoot ('verify-mutants-' + [guid]::NewGuid().ToString('N'))}
+if(!$CheckOnly){New-Item -ItemType Directory -Path $root -Force | Out-Null}
 $original = [IO.File]::ReadAllText((Join-Path $repo 'src/xfer/wf_verify.c'))
 $mutants = @(
   @{Name='cross_volume_keeps_none';Old='out->method = WF_VERIFY_NONE == configured ? WF_VERIFY_SHA256 : configured;';New='out->method = configured;'},
@@ -30,16 +30,17 @@ $mutants = @(
   @{Name='source_rejection_ignored';Old='accepted, WF_STOP_SOURCE_REJECTED);';New='accepted || 1, WF_STOP_SOURCE_REJECTED);'},
   @{Name='flush_failure_ignored';Old='flushed, WF_STOP_NOT_DURABLE);';New='flushed || 1, WF_STOP_NOT_DURABLE);'}
 )
+Assert-WfMutationNames ($mutants | ForEach-Object {$_.name})
 $results = @()
 foreach ($mutant in (@(@{Name='control';Control=$true}) + $mutants)) {
+  if($CheckOnly){
+    if(!$mutant.Control){$null=Edit-WfCheckedAnchor $original $mutant.Old $mutant.New $mutant.Name}
+    continue
+  }
   $dir = Join-Path $root $mutant.Name
   New-Item -ItemType Directory -Path $dir | Out-Null
-  if (!$mutant.Control) {
-    $count = Measure-WfAnchor $original $mutant.Old
-    if ($count -ne 1) { throw "Mutation anchor changed: $($mutant.Name): $count" }
-  }
   $file = Join-Path $dir 'wf_verify.c'
-  $text = if ($mutant.Control) { $original } else { Edit-WfAnchor $original $mutant.Old $mutant.New }
+  $text = if ($mutant.Control) { $original } else { Edit-WfCheckedAnchor $original $mutant.Old $mutant.New $mutant.Name }
   [IO.File]::WriteAllText($file, $text)
   $exe = Join-Path $dir 'test_verify.exe'
   $runtime = Get-WfRuntime $Configuration $san
@@ -60,4 +61,5 @@ foreach ($mutant in (@(@{Name='control';Control=$true}) + $mutants)) {
   }
   $results += Test-WfMutant $mutant.Name $dir $LASTEXITCODE
 }
+if($CheckOnly){Write-Host "Mutation anchors (verify): $($mutants.Count) valid";return}
 exit (Complete-WfMutations $results $root $null)

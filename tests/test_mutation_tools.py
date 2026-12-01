@@ -78,6 +78,24 @@ catch { $passed=$false }
 """)
         self.assertFalse(result['passed'])
 
+    def test_checked_edit_rejects_ambiguous_missing_and_unchanged_anchors(self):
+        result = self.run_script("""
+$failures=@()
+foreach($case in @(
+  @{text='a;a;';old='a;';new='b;'},
+  @{text='a;';old='x;';new='b;'},
+  @{text='a;';old='a;';new='a;'}
+)){
+  try { $null=Edit-WfCheckedAnchor $case.text $case.old $case.new 'fixture'; $failures+=$false }
+  catch { $failures+=$true }
+}
+try { Assert-WfMutationNames @('first','FIRST'); $failures+=$false }
+catch { $failures+=$true }
+$edited=Edit-WfCheckedAnchor "a ;`na;" 'a;' 'b;' 'fixture' 2
+'RESULT_JSON:'+ (ConvertTo-Json -Compress -InputObject @{failures=$failures;edited=$edited})
+""")
+        self.assertEqual(result, {'failures': [True] * 4, 'edited': 'b;\nb;'})
+
     def test_layout_and_quoted_literal_boundaries(self):
         result = self.run_script("""
 $cases=@(

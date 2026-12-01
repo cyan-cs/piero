@@ -1,5 +1,7 @@
-param([Parameter(Mandatory)][string]$Compiler,[Parameter(Mandatory)][string]$Build,
-  [Parameter(Mandatory)][string]$Configuration,[string]$Only='',[int]$RunTimeoutMs=240000)
+param([Parameter(Mandatory,ParameterSetName='Run')][string]$Compiler,
+  [Parameter(Mandatory,ParameterSetName='Run')][string]$Build,
+  [Parameter(Mandatory,ParameterSetName='Run')][string]$Configuration,
+  [Parameter(Mandatory,ParameterSetName='Check')][switch]$CheckOnly,[string]$Only='',[int]$RunTimeoutMs=240000)
 # Mutation check of the recovery gate on the REAL program (DR-DRAFT-017). Each mutant is a piero.exe
 # built by a CMake target with ONE source file replaced by a copy in
 # which the gate (or the state-folder choice, or the recovery command's lookup) is disabled; the
@@ -11,13 +13,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../wf_toolchain.ps1')
 . (Join-Path $PSScriptRoot '../wf_vs.ps1')
 . (Join-Path $PSScriptRoot 'wf_mutation_text.ps1')
-Initialize-WfToolchain
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$buildRoot=(Resolve-Path -LiteralPath $Build).Path
-$root=Join-Path $buildRoot ('gate-mutants-'+[guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $root|Out-Null
-$host_exe=Join-Path $buildRoot 'p0_conpty_host.exe'
-if(!(Test-Path -LiteralPath $host_exe)){throw 'p0_conpty_host.exe is not built'}
 $mutants=@(
  @{name='unknown_history_allows_replacement';file='src/xfer/wf_copyjournal_win.c';only='gate_unresolved_record';old='if (replacing && history.uncertain) {';new='if (replacing && history.uncertain && history.n > HISTORY_MAX) {'},
  @{name='unknown_history_stops_safe_copy';file='src/main.c';only='gate_unresolved_record';old='st = wf_copyworker_start(&lp->copy, journal);';new='st = WF_E_ACCESS;'},
@@ -89,6 +85,17 @@ $mutants=@(
  @{name='syntax_pin_missing_in_the_program';file='src/main.c';scenario='syntax';only='syntax_json_only';old='wf_synhost_configure(NULL, WF_SYNTAX_DLL_SHA256);';new='wf_synhost_configure(NULL, NULL);'},
  @{name='syntax_editor_never_wired_in_the_program';file='src/main_editor.c';scenario='syntax';only='syntax_editor';old='wf_es_set_syntax(lp->editor, wf_synworker_port(lp->syntax));';new='(void)lp;'}
 )
+if($CheckOnly){
+ Test-WfMutationTable $mutants $repo gate
+ return
+}
+Initialize-WfToolchain
+$buildRoot=(Resolve-Path -LiteralPath $Build).Path
+$root=Join-Path $buildRoot ('gate-mutants-'+[guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $root|Out-Null
+$host_exe=Join-Path $buildRoot 'p0_conpty_host.exe'
+if(!(Test-Path -LiteralPath $host_exe)){throw 'p0_conpty_host.exe is not built'}
+
 function Invoke-GateScenario([string]$Scenario,[string]$OnlyCase,[string]$Child,
   [string]$Directory,[string]$Label) {
  $evidence=Join-Path $Directory 'evidence'
@@ -161,9 +168,7 @@ foreach($m in $mutants){
  $dir=Join-Path $root $m.name;New-Item -ItemType Directory -Path $dir|Out-Null
  $src=Join-Path $repo $m.file
  $text=[IO.File]::ReadAllText($src)
- $count=Measure-WfAnchor $text $m.old
- if($count -ne 1){throw "Mutation edit count $count for $($m.name), expected 1; the anchor moved with the code"}
- $text=Edit-WfAnchor $text $m.old $m.new
+ $text=Edit-WfCheckedAnchor $text $m.old $m.new $m.name
  $base=Split-Path -Parent $src
  $text=[regex]::Replace($text,'#include "([^"]+)"',{param($match)
   $header=[IO.Path]::GetFullPath((Join-Path $base $match.Groups[1].Value))

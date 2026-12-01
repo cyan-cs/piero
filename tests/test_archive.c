@@ -263,12 +263,14 @@ static void reading_is_bounded(void)
 
 static bool write_file(const wchar_t *path, const void *data, size_t n)
 {
-	HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
-	        FILE_ATTRIBUTE_NORMAL, NULL);
+	HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+	        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 	DWORD w = 0;
 	bool ok;
 
 	if (INVALID_HANDLE_VALUE == h) {
+		printf("archive fixture open failed: Win32 %lu\n",
+		        GetLastError());
 		return false;
 	}
 	ok = !n || (WriteFile(h, data, (DWORD)n, &w, NULL) && w == n);
@@ -386,8 +388,8 @@ static void damage_is_reported_not_trusted(void)
 			WfArchive *a = NULL;
 			WfStatus st;
 
-			CHECK(scratch_write(L"cut.bin", data, cut, f));
 			wf_archive_cache_clear();
+			CHECK(scratch_write(L"cut.bin", data, cut, f));
 			st = wf_archive_open(f, NULL, &a);
 			if (WF_OK != st && WF_E_FORMAT != st &&
 			        WF_E_CORRUPT != st) {
@@ -405,9 +407,9 @@ static void damage_is_reported_not_trusted(void)
 			uint8_t keep = data[cut];
 
 			data[cut] ^= 0x5A;
+			wf_archive_cache_clear();
 			CHECK(scratch_write(L"flip.bin", data, n, f));
 			data[cut] = keep;
-			wf_archive_cache_clear();
 			st = wf_archive_open(f, NULL, &a);
 			CHECK(WF_OK == st || WF_E_FORMAT == st ||
 			        WF_E_CORRUPT == st || WF_E_ENCRYPTED == st ||

@@ -1,18 +1,19 @@
-param(
-  [Parameter(Mandatory)][string]$Compiler,
-  [Parameter(Mandatory)][string]$Build,
-  [Parameter(Mandatory)][string]$Configuration
+[CmdletBinding(DefaultParameterSetName='Run')]
+param([Parameter(Mandatory,ParameterSetName='Check')][switch]$CheckOnly,
+  [Parameter(Mandatory,ParameterSetName='Run')][string]$Compiler,
+  [Parameter(Mandatory,ParameterSetName='Run')][string]$Build,
+  [Parameter(Mandatory,ParameterSetName='Run')][string]$Configuration
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../wf_toolchain.ps1')
 . (Join-Path $PSScriptRoot 'wf_mutation_text.ps1')
-Initialize-WfToolchain
+if(!$CheckOnly){Initialize-WfToolchain}
 . (Join-Path $PSScriptRoot 'wf_sanitizer.ps1')
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$buildRoot = (Resolve-Path $Build).Path
-$san = Get-WfSanitizer $Compiler $buildRoot
-$root = Join-Path $buildRoot ('preflight-mutants-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $root | Out-Null
+if(!$CheckOnly){$buildRoot = (Resolve-Path $Build).Path}
+if(!$CheckOnly){$san = Get-WfSanitizer $Compiler $buildRoot}
+if(!$CheckOnly){$root = Join-Path $buildRoot ('preflight-mutants-' + [guid]::NewGuid().ToString('N'))}
+if(!$CheckOnly){New-Item -ItemType Directory -Path $root | Out-Null}
 $sources = @{
   guard=[IO.File]::ReadAllText((Join-Path $repo 'tools/p0/p0_source_guard.c'))
   preflight=[IO.File]::ReadAllText((Join-Path $repo 'src/xfer/wf_preflight.c'))
@@ -40,9 +41,10 @@ $mutants = @(
   @{Name='final_path_limit';Files=@('preflight_walk','preflight_paths');Old='paths.final_units > rep->max_path_units ||';New='0 ||';Test='unit';Count=2},
   @{Name='transaction_path_limit';Files=@('preflight_walk','preflight_paths');Old='paths.transaction_units > rep->max_path_units';New='0';Test='unit';Count=2}
 )
+Assert-WfMutationNames ($mutants | ForEach-Object {$_.name})
 $results = @()
 foreach ($m in $mutants) {
-  $dir = Join-Path $root $m.Name; New-Item -ItemType Directory -Path $dir | Out-Null
+  if(!$CheckOnly){$dir = Join-Path $root $m.Name; New-Item -ItemType Directory -Path $dir | Out-Null}
   $mutationFiles = if ($m.ContainsKey('Files')) { $m.Files } else { @($m.File) }
   $compileFiles = if ($m.Test -eq 'unit') { @('preflight','preflight_walk','preflight_paths','paths') } else { @($m.File) }
   $count = 0
@@ -52,6 +54,7 @@ foreach ($m in $mutants) {
       $count += Measure-WfAnchor $source $m.Old
       $source = Edit-WfAnchor $source $m.Old $m.New
     }
+    if($CheckOnly){continue}
     $includes = @{'p0_source_guard.h'='tools/p0/p0_source_guard.h';'../../src/path/wf_path.h'='src/path/wf_path.h';'wf_xfer.h'='src/xfer/wf_xfer.h';'wf_preflight_internal.h'='src/xfer/wf_preflight_internal.h';'../path/wf_path.h'='src/path/wf_path.h'}
     foreach ($include in $includes.Keys) {
       $source = $source.Replace('#include "' + $include + '"','#include "' + (Join-Path $repo $includes[$include]).Replace('\','/') + '"')
@@ -61,6 +64,7 @@ foreach ($m in $mutants) {
   }
   $expectedCount = if($m.ContainsKey('Count')){$m['Count']}else{1}
   if ($count -ne $expectedCount) { throw "Mutant edit count changed: $($m.Name): $count" }
+  if($CheckOnly){continue}
   $exe = Join-Path $dir 'test.exe'
   $runtime = Get-WfRuntime $Configuration $san
   $args = @('/nologo','/std:c17','/W4','/WX','/utf-8',$runtime,'/DUNICODE','/D_UNICODE','/DWIN32_LEAN_AND_MEAN','/DNOMINMAX',
@@ -79,4 +83,5 @@ foreach ($m in $mutants) {
   & $exe @testArgs *> (Join-Path $dir 'test.log')
   $results += Test-WfMutant $m.Name $dir $LASTEXITCODE
 }
+if($CheckOnly){Write-Host "Mutation anchors (preflight): $($mutants.Count) valid";return}
 exit (Complete-WfMutations $results $root $null)

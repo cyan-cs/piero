@@ -55,6 +55,11 @@ typedef struct
 
 typedef struct WfVerifiedOwned WfVerifiedOwned;
 
+/* Update cleanup only. The caller keeps the private parent and exclusive
+ * payload handles open. The identity must come from CREATE_NEW for a partial
+ * download or from before comparison to a signed retired image's ZIP. */
+bool wf_owned_delete_update_file(HANDLE file, const FILE_ID_INFO *proved);
+
 /* No deletion. Discovers by ID, acquires a named handle, then fully verifies
  * and retains that same locked handle until deletion/release.
  * ABSENT means the recorded ID AND recorded location are absent. It does not

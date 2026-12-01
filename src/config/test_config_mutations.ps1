@@ -1,4 +1,4 @@
-param(
+param([switch]$CheckOnly,
   [string]$Compiler = 'clang-cl',
   [string]$Build = 'out/config-agent',
   [string]$Configuration = 'Release'
@@ -6,11 +6,11 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../tools/wf_toolchain.ps1')
 . (Join-Path $PSScriptRoot '../../tools/p0/wf_mutation_text.ps1')
-Initialize-WfToolchain
+if(!$CheckOnly){Initialize-WfToolchain}
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$buildRoot = [IO.Path]::GetFullPath($Build)
-$root = Join-Path $buildRoot ('config-mutants-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $root -Force | Out-Null
+if(!$CheckOnly){$buildRoot = [IO.Path]::GetFullPath($Build)}
+if(!$CheckOnly){$root = Join-Path $buildRoot ('config-mutants-' + [guid]::NewGuid().ToString('N'))}
+if(!$CheckOnly){New-Item -ItemType Directory -Path $root -Force | Out-Null}
 $config = [IO.File]::ReadAllText((Join-Path $repo 'src/config/wf_config.c'))
 $mutants = @(
   @{Name='file_bound';Old='size > WF_CONFIG_MAX_BYTES';New='size >= WF_CONFIG_MAX_BYTES'},
@@ -25,6 +25,12 @@ $mutants = @(
   @{Name='unset_colour_removed';Old='if (b < 0) {';New='if (0) {'},
   @{Name='duplicate_key_override';Old='return DYN_DUPLICATE;';New='return DYN_OK;'}
 )
+Assert-WfMutationNames ($mutants | ForEach-Object {$_.name})
+if($CheckOnly){
+  foreach($m in $mutants){$null=Edit-WfCheckedAnchor $config $m.Old $m.New $m.Name}
+  Write-Host "Mutation anchors (config): $($mutants.Count) valid"
+  return
+}
 $results = @()
 $generated = Join-Path $root 'generated'
 & python (Join-Path $repo 'tools/generate_i18n.py') (Join-Path $repo 'languages') $generated
@@ -33,9 +39,7 @@ foreach ($mutant in $mutants) {
   $dir = Join-Path $root $mutant.Name
   New-Item -ItemType Directory -Path $dir | Out-Null
   $source = $config
-  $count = Measure-WfAnchor $source $mutant.Old
-  if ($count -ne 1) { throw "Mutation anchor changed: $($mutant.Name): $count" }
-  $source = Edit-WfAnchor $source $mutant.Old $mutant.New
+  $source = Edit-WfCheckedAnchor $source $mutant.Old $mutant.New $mutant.Name
   if ($mutant.ContainsKey('Unused')) { $source = $source.Replace('const char *initial = (const char *)defaults + s->offset;', 'const char *initial = (const char *)defaults + s->offset; (void)initial;') }
   $file = Join-Path $dir 'wf_config.c'
   [IO.File]::WriteAllText($file,$source)

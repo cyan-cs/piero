@@ -141,6 +141,13 @@ jobs. Only existing hosted prerequisite tests labelled `ci-host-optional`
 may report SKIP. They remain visible as SKIP in the report and the package job can proceed.
 Every `crash-recovery` test must pass. This group checks process termination at
 specific copy, save and journal boundaries; VM power-off is a separate test.
+Run `tools/p0/check_mutation_anchors.ps1` to check mutation sources, exact
+replacement counts and CTest groups without compiling. Validation runs this
+check before the Windows build matrix.
+
+Update validation also runs on pushes to `main`. Release packaging requires
+the reusable workflow to pass for the same commit, using temporary test keys.
+
 Use `cmake/ci_test_groups.cmake` to label new tests and keep dependency or
 fixture chains in a single group. An unclassified test fails hosted validation.
 Omit `-TestGroup` for the usual local full run. For a single group, pass

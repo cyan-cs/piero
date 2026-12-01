@@ -1,5 +1,7 @@
-param([Parameter(Mandatory)][string]$Compiler,[Parameter(Mandatory)][string]$Build,
-  [Parameter(Mandatory)][string]$Configuration,[string]$Only='',[string]$Test='',
+param([Parameter(Mandatory,ParameterSetName='Run')][string]$Compiler,
+  [Parameter(Mandatory,ParameterSetName='Run')][string]$Build,
+  [Parameter(Mandatory,ParameterSetName='Run')][string]$Configuration,
+  [Parameter(Mandatory,ParameterSetName='Check')][switch]$CheckOnly,[string]$Only='',[string]$Test='',
   [int]$MutantTimeoutMs=15000,[int]$ControlTimeoutMs=0)
 # $MutantTimeoutMs is the HANG detector for ONE mutant's test process (the supervisor kills it and the
 # mutant is then reported as not completed, never as killed). It is not a budget for the whole table:
@@ -10,15 +12,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'wf_mutation_text.ps1')
 . (Join-Path $PSScriptRoot 'wf_sanitizer.ps1')
 . (Join-Path $PSScriptRoot 'wf_compile.ps1')
-Initialize-WfToolchain
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$buildRoot=(Resolve-Path -LiteralPath $Build).Path
-$root=Join-Path $buildRoot ('release-mutants-'+[guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $root|Out-Null
-$san=Get-WfSanitizer $Compiler $buildRoot
-if($ControlTimeoutMs -le 0){$ControlTimeoutMs=$MutantTimeoutMs}
-$ControlTimeoutMs=$ControlTimeoutMs*$san.HangFactor
-$MutantTimeoutMs=$MutantTimeoutMs*$san.HangFactor
 $mutants=@(
  @{name='choice_processkey_guard';file='src/input/wf_choice.c';test='tests/test_choice.c';old='WF_VK_PROCESSKEY == ev->vk || (i = index_of(c, ev->ch)) < 0';new='(i = index_of(c, ev->ch)) < 0'},
  @{name='choice_starts_on_cancel';file='src/input/wf_choice.c';test='tests/test_choice.c';old='c->cancel = c->sel = (uint8_t)cancel;';new='c->cancel = (uint8_t)cancel; c->sel = 0;'},
@@ -32,7 +26,7 @@ $mutants=@(
  @{name='rename_identity';file='src/fs/wf_edit_win.c';test='tests/test_edit_win.c';old='expected && !wf_fileid_equal_or_weak(expected,out)';new='expected && (wf_fileid_equal_or_weak(expected,out) && 0)'},
  @{name='edit_parent_identity';file='src/fs/wf_edit_win.c';test='tests/test_edit_win.c';old='expected_parent && !wf_fileid_equal_or_weak(expected_parent,&pinned.id)';new='expected_parent && (wf_fileid_equal_or_weak(expected_parent,&pinned.id) && 0)'},
  @{name='edit_parent_identity_rename';file='src/fs/wf_edit_win.c';test='tests/test_edit_win.c';old='expected_parent && !wf_fileid_equal(expected_parent,&pinned.id)';new='expected_parent && (wf_fileid_equal(expected_parent,&pinned.id) && 0)'},
- @{name='edit_parent_required';file='src/fs/wf_edit_win.c';test='tests/test_edit_win.c';old='!wf_fileid_usable_to_read(expected_parent)';new='0'},
+ @{name='edit_parent_required';file='src/fs/wf_edit_win.c';test='tests/test_edit_win.c';old='!wf_fileid_usable_to_read(expected_parent)';new='0';expectedCount=2},
  @{name='private_directory_acl';file='src/path/cwd_neutralize.c';test='tests/test_startup.c';old='!private_acl(h,user->User.Sid)';new='(private_acl(h,user->User.Sid),0)'},
  @{name='neutral_directory_empty';file='src/path/cwd_neutralize.c';test='tests/test_startup.c';old='empty&&!directory_empty(canonical.path)';new='empty&&(directory_empty(canonical.path),0)'},
  @{name='ui_filter_scalar';file='src/ui/wf_app_input.c';test='tests/test_app.c';old='!input_scalar_valid(cp) || n + need >= WF_FILTER_MAX';new='n + need >= WF_FILTER_MAX'},
@@ -113,7 +107,7 @@ $mutants=@(
  @{name='hmac_expected_identity';file='src/xfer/wf_integrity_win.c';test='tests/test_integrity_win.c';old='identity_equal(&s->id, id) &&';new='(identity_equal(&s->id, id) || 1) &&'},
  @{name='hmac_volume_identity';file='src/xfer/wf_integrity_win.c';test='tests/test_integrity_win.c';old='a->VolumeSerialNumber == b->VolumeSerialNumber &&';new='(a->VolumeSerialNumber == b->VolumeSerialNumber || 1) &&'},
  @{name='hmac_rng_failure';file='src/xfer/wf_integrity_win.c';test='tests/test_integrity_faults.c';old='BCRYPT_USE_SYSTEM_PREFERRED_RNG), report)) { goto fail; }';new='BCRYPT_USE_SYSTEM_PREFERRED_RNG), report) && 0) { goto fail; }'},
- @{name='hmac_cancel';file='src/xfer/wf_integrity_win.c';test='tests/test_integrity_win.c';old='cancelled && cancelled(context)';new='cancelled && (cancelled(context) && 0)'},
+ @{name='hmac_cancel';file='src/xfer/wf_integrity_win.c';test='tests/test_integrity_win.c';old='cancelled && cancelled(context)';new='cancelled && (cancelled(context) && 0)';expectedCount=2},
  @{name='hmac_hardlink';file='src/xfer/wf_integrity_win.c';test='tests/test_integrity_win.c';old='1 == s->standard.NumberOfLinks &&';new='(1 == s->standard.NumberOfLinks || 1) &&'},
  @{name='hmac_job_erase';file='src/xfer/wf_integrity_win.c';test='tests/test_integrity_faults.c';old='SecureZeroMemory(j, sizeof *j);';new='/* job erasure removed by mutation */'},
  @{name='copy_actual_source';file='src/xfer/wf_copy_source_win.c';test='tests/test_copy_source_win.c';old='!matches(o, actual_source, 0, &error)';new='!matches(o, o->guard, 0, &error)'},
@@ -131,7 +125,7 @@ $mutants=@(
  @{name='copy_listing_error_ignored';file='src/xfer/wf_copyengine_win.c';test='tests/test_copyengine_faults.c';old='if (ERROR_NO_MORE_FILES != error) {';new='if (0) {'},
  @{name='move_source_listing_unchecked';file='src/xfer/wf_copyengine_win.c';test='tests/test_copyengine_win.c';old='return same && proofs_valid(r);';new='return same || true;'},
  @{name='save_old_version_recorded_as_nothing';file='src/edit/wf_efile_win.c';test='tests/test_efile_win.c';old='if (jr && !wf_cj_aside(jr, ext, aside, &again.id)) {';new='if (jr && 0) {'},
- @{name='save_without_journal_proceeds';file='src/edit/wf_efile_win.c';test='tests/test_efile_win.c';old='if (JOURNAL_MISSING == journal_mode ||';new='if (0 ||'},
+ @{name='save_without_journal_proceeds';file='src/edit/wf_efile_win.c';test='tests/test_efile_win.c';old='return JOURNAL_MISSING == journal_mode ||';new='return false ||'},
  @{name='prompt_text_raw';file='src/edit/wf_eview.c';test='tests/test_esession.c';old='before_s = wf_buf_cstr(&before_b);';new='before_s = s->in;'},
  @{name='load_failure_ignored';file='src/edit/wf_esession.c';test='tests/test_esession.c';old='st = apply_loaded(s, b, path, &l, false);';new='(void)apply_loaded(s, b, path, &l, false);'},
  @{name='markdown_rescan';file='src/edit/wf_esyntax.c';test='tests/test_esyntax.c';old='if (c->set && from >= c->from && from <= c->at)';new='if (0 && c->set && from >= c->from && from <= c->at)'},
@@ -202,13 +196,7 @@ $mutants=@(
  @{name='state_file_in_place_accepted';file='src/base/wf_state_dir.c';test='tests/test_state_dir.c';old='if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) {';new='if (0 && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {'},
  @{name='old_unresolved_does_not_block';file='src/recovery/wf_old_state.c';test='tests/test_state_dir.c';old='return r->unresolved || r->store_unknown || r->limit || r->copy_legacy ||';new='return r->store_unknown || r->limit || r->copy_legacy ||'},
  @{name='old_unreadable_does_not_block';file='src/recovery/wf_old_state.c';test='tests/test_state_dir.c';old='return r->unresolved || r->store_unknown || r->limit || r->copy_legacy ||';new='return r->unresolved || r->limit || r->copy_legacy ||'},
- @{name='old_bad_inventory_does_not_block';file='src/recovery/wf_old_state.c';test='tests/test_state_dir.c';old='r->copy_invalid;
-}
-
-bool wf_state_report_any';new='0;
-}
-
-bool wf_state_report_any'},
+ @{name='old_bad_inventory_not_reported';file='src/recovery/wf_old_state.c';test='tests/test_state_dir.c';old='r->copy_invalid = true;';new='r->copy_invalid = false;'},
  @{name='old_drafts_not_noticed';file='src/recovery/wf_old_state.c';test='tests/test_state_dir.c';old='if (any) {
 		r->drafts = true;
 	}';new='if (any && 0) {
@@ -787,6 +775,19 @@ bool wf_state_report_any'},
 )
 $results=@()
 $controls=@{}
+if($CheckOnly){
+ Test-WfMutationTable $mutants $repo release
+ return
+}
+Initialize-WfToolchain
+$buildRoot=(Resolve-Path -LiteralPath $Build).Path
+$root=Join-Path $buildRoot ('release-mutants-'+[guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $root|Out-Null
+$san=Get-WfSanitizer $Compiler $buildRoot
+if($ControlTimeoutMs -le 0){$ControlTimeoutMs=$MutantTimeoutMs}
+$ControlTimeoutMs=$ControlTimeoutMs*$san.HangFactor
+$MutantTimeoutMs=$MutantTimeoutMs*$san.HangFactor
+
 function Write-CopyMutationDiagnostics($Role,$Receipt,$Elapsed,$Limit,$Directory) {
  $known=[int][bool]$Receipt.exit_observed
  Write-Host "COPYMONITOR role=$Role elapsed_ms=$Elapsed timeout_ms=$Limit state=$($Receipt.state) win32=$($Receipt.error) exit_known=$known exit=$($Receipt.exit_code)"
@@ -822,16 +823,18 @@ foreach($m in $mutants){
    Get-Content -LiteralPath (Join-Path $controlDir 'test.log') | Write-Host
    exit 77
   }
-  if($controlVerdict -ne 'PASS'){throw "Unmodified control failed; no mutant verdict is valid: $controlName, state=$($control.state), Win32=$($control.error), exit=$($control.exit_code), ran $([int]$controlClock.Elapsed.TotalMilliseconds) ms of a $ControlTimeoutMs ms hang limit; see $controlDir"}
+  if($controlVerdict -ne 'PASS'){
+   Get-Content -LiteralPath (Join-Path $controlDir 'test.log') -Tail 60 | Write-Host
+   Get-Content -LiteralPath (Join-Path $controlDir 'test-error.log') -Tail 20 | Write-Host
+   throw "Unmodified control failed; no mutant verdict is valid: $controlName, state=$($control.state), Win32=$($control.error), exit=$($control.exit_code), ran $([int]$controlClock.Elapsed.TotalMilliseconds) ms of a $ControlTimeoutMs ms hang limit; see $controlDir"
+  }
   $controls[$m.test]=$true
  }
  $dir=Join-Path $root $m.name;New-Item -ItemType Directory -Path $dir|Out-Null
  $source=[IO.File]::ReadAllText((Join-Path $repo $m.file))
- $count=Measure-WfAnchor $source $m.old
- $expectedCount=if($m.name -in @('hmac_cancel','edit_parent_required')){2}else{1}
- if($count -ne $expectedCount){throw "Mutation edit count $count for $($m.name)"}
+ $expectedCount=if($m.expectedCount){$m.expectedCount}else{1}
  # Preserve the original relative include base, using absolute include paths.
- $source=Edit-WfAnchor $source $m.old $m.new
+ $source=Edit-WfCheckedAnchor $source $m.old $m.new $m.name $expectedCount
  $base=Split-Path -Parent (Join-Path $repo $m.file)
  $source=[regex]::Replace($source,'#include "([^"]+)"',{param($match)
   $header=[IO.Path]::GetFullPath((Join-Path $base $match.Groups[1].Value))
