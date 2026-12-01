@@ -788,6 +788,16 @@ if($ControlTimeoutMs -le 0){$ControlTimeoutMs=$MutantTimeoutMs}
 $ControlTimeoutMs=$ControlTimeoutMs*$san.HangFactor
 $MutantTimeoutMs=$MutantTimeoutMs*$san.HangFactor
 
+function Invoke-ReleaseMutationTest($TestFile, $Limit, $Exe, $Directory, $Receipt) {
+ $deadlineOnly=$env:WF_TEST_DECHOST_DEADLINE_ONLY
+ try {
+  if($TestFile -eq 'tests/test_dechost_win.c'){$env:WF_TEST_DECHOST_DEADLINE_ONLY='1'}
+  & $runner $Limit $Exe (Join-Path $Directory 'test.log') (Join-Path $Directory 'test-error.log') $Receipt
+ } finally {
+  $env:WF_TEST_DECHOST_DEADLINE_ONLY=$deadlineOnly
+ }
+}
+
 function Write-CopyMutationDiagnostics($Role,$Receipt,$Elapsed,$Limit,$Directory) {
  $known=[int][bool]$Receipt.exit_observed
  Write-Host "COPYMONITOR role=$Role elapsed_ms=$Elapsed timeout_ms=$Limit state=$($Receipt.state) win32=$($Receipt.error) exit_known=$known exit=$($Receipt.exit_code)"
@@ -809,7 +819,7 @@ foreach($m in $mutants){
   $runner=Join-Path $buildRoot 'p0_run.exe'
   $controlReceipt=Join-Path $controlDir 'process.json'
   $controlClock=[Diagnostics.Stopwatch]::StartNew()
-  & $runner $ControlTimeoutMs $controlExe (Join-Path $controlDir 'test.log') (Join-Path $controlDir 'test-error.log') $controlReceipt
+  Invoke-ReleaseMutationTest $m.test $ControlTimeoutMs $controlExe $controlDir $controlReceipt
   $controlClock.Stop()
   if($LASTEXITCODE -ne 0){throw "Control supervisor failed: $controlName"}
   $control=Get-Content -LiteralPath $controlReceipt -Raw | ConvertFrom-Json
@@ -1038,7 +1048,7 @@ foreach($m in $mutants){
  $receiptPath=Join-Path $dir 'process.json'
  $env:WF_TEST_FAIL_FAST='1'
  $clock=[Diagnostics.Stopwatch]::StartNew()
- try{& $runner $MutantTimeoutMs $exe (Join-Path $dir 'test.log') (Join-Path $dir 'test-error.log') $receiptPath}
+ try{Invoke-ReleaseMutationTest $m.test $MutantTimeoutMs $exe $dir $receiptPath}
  finally{Remove-Item Env:\WF_TEST_FAIL_FAST -ErrorAction SilentlyContinue}
  $elapsedMs=[int]$clock.Elapsed.TotalMilliseconds
  if($LASTEXITCODE -ne 0){throw "Process supervisor failed: $($m.name)"}

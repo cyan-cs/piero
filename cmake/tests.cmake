@@ -142,7 +142,8 @@ target_link_libraries(test_dechost_win PRIVATE wfdecode)
 target_include_directories(test_dechost_win PRIVATE tests)
 add_dependencies(test_dechost_win wf_dechost)
 add_test(NAME dechost_win COMMAND test_dechost_win)
-set_tests_properties(dechost_win PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(dechost_win PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77
+  ENVIRONMENT "WF_TEST_DECHOST_DEADLINE_ONLY=")
 
 add_executable(test_imageworker_win tests/test_imageworker_win.c)
 target_link_libraries(test_imageworker_win PRIVATE wfdecode p0_lab)
@@ -443,6 +444,9 @@ if(WF_PWSH)
       # Mutation runs include two crash cases with separate 15 s waits for
       # boundary arrival and termination. Keep an independent hang deadline.
       set(mutant_hang_limit 60000)
+    elseif(mutant_test_name STREQUAL "test_dechost_win")
+      # Both mutants change only deadline arithmetic. Do not start a decoder.
+      set(mutant_hang_limit 5000)
     endif()
     set(control_hang_limit ${mutant_hang_limit})
     if(mutant_test_name STREQUAL "test_batchexec" OR
@@ -462,6 +466,8 @@ if(WF_PWSH)
       # Match the ordinary integration budget for the full control, which
       # also runs the crash cases and does not stop at the first assertion.
       set(control_hang_limit 180000)
+    elseif(mutant_test_name STREQUAL "test_dechost_win")
+      set(control_hang_limit 10000)
     endif()
     add_test(NAME release_mutations_${mutant_test_name} COMMAND ${WF_PWSH} -NoProfile -ExecutionPolicy Bypass -File
       ${CMAKE_CURRENT_SOURCE_DIR}/tools/p0/test_release_mutations.ps1

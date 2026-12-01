@@ -3,8 +3,6 @@ name: Update validation
 on:
   workflow_dispatch:
   workflow_call:
-  push:
-    branches: [main]
   pull_request:
     paths:
       - '.github/workflows/update-validation.yml'
@@ -31,9 +29,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: clang, compiler: clang-cl.exe, sanitize: 'OFF'}
-          - {name: msvc, compiler: cl.exe, sanitize: 'OFF'}
-          - {name: sanitizer, compiler: clang-cl.exe, sanitize: 'ON'}
+          - {name: clang, toolchain: clang, sanitize: 'OFF'}
+          - {name: msvc, toolchain: msvc, sanitize: 'OFF'}
+          - {name: sanitizer, toolchain: clang, sanitize: 'ON'}
     name: Update / ${{ matrix.name }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
@@ -42,21 +40,43 @@ jobs:
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: '3.12'
-      - if: matrix.compiler == 'clang-cl.exe'
+      - if: matrix.toolchain == 'clang'
         uses: ./.github/actions/setup-ci-llvm
       - if: matrix.name == 'clang'
         uses: ./.github/actions/setup-ci-inno
       - name: Run isolated updater tests
         shell: pwsh
         env:
-          WF_UPDATE_COMPILER: ${{ matrix.compiler }}
+          WF_UPDATE_TOOLCHAIN: ${{ matrix.toolchain }}
           WF_UPDATE_SANITIZE: ${{ matrix.sanitize }}
         run: |
           . ./tools/wf_toolchain.ps1
           Initialize-WfToolchain
           . ./tools/wf_vs.ps1
           $ninja = Find-WfNinja (Find-WfVisualStudio)
-          $compiler = (Get-Command $env:WF_UPDATE_COMPILER -CommandType Application).Source
+          $compiler = Find-WfCompiler $env:WF_UPDATE_TOOLCHAIN -RequirePinnedLlvm
+          if ($ninja -isnot [string] -or !(Test-Path -LiteralPath $ninja -PathType Leaf)) {
+            throw 'Expected one existing Ninja executable'
+          }
+          if ($env:WF_UPDATE_TOOLCHAIN -eq 'clang') {
+            $version = @(& $compiler --version)[0]
+            if ($LASTEXITCODE -or $version -notmatch '^clang version 23\.1\.3(?:\s|$)') {
+              throw "Unexpected LLVM compiler version: $version"
+            }
+          } else {
+            $version = (Get-Item -LiteralPath $compiler).VersionInfo.FileVersion
+            if ($version -notmatch '^19\.\d+\.\d+') {
+              throw "Unexpected MSVC compiler version: $version"
+            }
+          }
+          $ninjaVersion = & $ninja --version
+          if ($LASTEXITCODE -or $ninjaVersion -isnot [string] -or $ninjaVersion -notmatch '^\d+\.\d+\.\d+') {
+            throw 'Ninja could not report a version'
+          }
+          Write-Host "Compiler: $compiler ($version)"
+          Write-Host "Ninja: $ninja ($ninjaVersion)"
+          $compiler = $compiler.Replace('\', '/')
+          $ninja = $ninja.Replace('\', '/')
           cmake -S . -B out/update-validation -G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja" "-DCMAKE_C_COMPILER=$compiler" -DCMAKE_BUILD_TYPE=Debug "-DWF_SANITIZE=$env:WF_UPDATE_SANITIZE"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build out/update-validation --parallel 4 --target piero piero_path p0_conpty_host test_updates test_update_worker test_update_stage test_update_manifest test_update_bundle test_update_host

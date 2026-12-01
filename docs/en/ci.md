@@ -145,8 +145,17 @@ Run `tools/p0/check_mutation_anchors.ps1` to check mutation sources, exact
 replacement counts and CTest groups without compiling. Validation runs this
 check before the Windows build matrix.
 
-Update validation also runs on pushes to `main`. Release packaging requires
-the reusable workflow to pass for the same commit, using temporary test keys.
+Validation calls the reusable Update validation workflow once on a push to
+`main`. Release packaging requires that call to pass for the same commit.
+The standalone workflow supports pull requests and manual runs. All update
+validation uses temporary test keys. The clang and sanitizer jobs select
+`clang-cl.exe` from the verified `PIERO_LLVM_ROOT`.
+
+The decoder deadline mutations execute only the clock boundary assertions
+in both the control and each mutant. The process limits are 10 s and 5 s
+respectively, with the existing sanitizer multiplier. The integration test
+still exercises pipe I/O, image/PDF decoding, cancellation, and AppContainer
+under a 180 s CTest limit.
 
 Use `cmake/ci_test_groups.cmake` to label new tests and keep dependency or
 fixture chains in a single group. An unclassified test fails hosted validation.

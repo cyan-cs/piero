@@ -131,8 +131,15 @@ VMの電源遮断は別の試験です。
 `tools/p0/check_mutation_anchors.ps1` は、対象ソース、置換件数、CTest のグループを
 コンパイルなしで検査します。Validation は Windows のビルドマトリクスより先にこの検査を実行します。
 
-Update validation は `main` への push でも実行します。リリース用のパッケージ作成には、
-同じコミットで一時テスト鍵を使った更新検証の成功が必要です。
+`main` への push では、Validation が再利用可能な Update validation を一度呼び出します。
+リリース用のパッケージ作成には、同じコミットでの成功が必要です。独立ワークフローは
+PR と手動実行に対応し、更新検証には一時テスト鍵を使います。Clang とSanitizerは検証済みの
+`PIERO_LLVM_ROOT` から `clang-cl.exe` を選びます。
+
+デコーダーの期限計算Mutationは、対照試験と変異版の両方で時刻の境界値を検証します。
+プロセス期限はそれぞれ10秒と5秒で、Sanitizer構成には既存の倍率を適用します。
+統合試験はパイプ通信、画像・PDF、キャンセル、AppContainerを引き続き検証し、
+CTest全体の期限は180秒です。
 
 `cmake/ci_test_groups.cmake`で分類し、依存するテストやFixtureは同じグループに入れます。
 未分類テストはホスト上での検証を失敗させます。ローカルで全件を実行する場合は

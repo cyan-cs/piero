@@ -139,31 +139,85 @@ static DWORD WINAPI loop_thread(LPVOID arg)
 	Loop *l = arg;
 
 	l->code = wf_dechost_main(l->req_r, l->rep_w);
+	CloseHandle(l->req_r);
+	CloseHandle(l->rep_w);
 	return 0;
 }
 
-static int send_all(HANDLE h, const void *p, size_t n)
+static void join_loop(HANDLE thread)
 {
-	DWORD put;
-
-	return WriteFile(h, p, (DWORD)n, &put, NULL) && put == n;
+	if (WAIT_OBJECT_0 != WaitForSingleObject(thread, 10000)) {
+		fputs("decoder loop did not exit after pipe closure\n", stderr);
+		/* The thread still refers to the caller's stack. */
+		ExitProcess(2);
+	}
+	CloseHandle(thread);
 }
 
-static int recv_all(HANDLE h, void *p, size_t n)
+static void loop_pipe(HANDLE *peer, HANDLE *host, bool send)
 {
+	static unsigned sequence;
+	wchar_t name[80];
+
+	swprintf(name, sizeof name / sizeof *name,
+	        L"\\\\.\\pipe\\piero-dechost-test-%lu-%u",
+	        GetCurrentProcessId(), ++sequence);
+	*peer = CreateNamedPipeW(name,
+	        (send ? PIPE_ACCESS_OUTBOUND : PIPE_ACCESS_INBOUND) |
+	                FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+	        PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
+	        4096, 4096, 0, NULL);
+	*host = INVALID_HANDLE_VALUE;
+	if (INVALID_HANDLE_VALUE != *peer) {
+		*host = CreateFileW(name, send ? GENERIC_READ : GENERIC_WRITE,
+		        0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	}
+	if (INVALID_HANDLE_VALUE == *host) {
+		fprintf(stderr, "decoder fixture pipe failed (Win32=%lu)\n",
+		        GetLastError());
+		ExitProcess(2);
+	}
+}
+
+static void transfer_pipe(HANDLE h, const void *input, void *output, size_t n)
+{
+	OVERLAPPED io = {0};
 	size_t done = 0;
+	ULONGLONG deadline = GetTickCount64() + 10000;
 
+	io.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (!io.hEvent) {
+		fputs("decoder fixture I/O event failed\n", stderr);
+		ExitProcess(2);
+	}
 	while (done < n) {
-		DWORD got = 0;
-
-		if (!ReadFile(h, (char *)p + done, (DWORD)(n - done), &got,
-		            NULL) ||
-		        0 == got) {
-			return 0;
+		DWORD got = 0, want = (DWORD)(n - done);
+		ResetEvent(io.hEvent);
+		BOOL ok = input
+		        ? WriteFile(h, (const char *)input + done, want, NULL,
+		                  &io)
+		        : ReadFile(h, (char *)output + done, want, NULL, &io);
+		if (!ok && ERROR_IO_PENDING == GetLastError()) {
+			DWORD wait = WaitForSingleObject(io.hEvent,
+			        wf_dechost_remaining_ms(
+			                deadline, GetTickCount64()));
+			if (WAIT_TIMEOUT == wait) {
+				fprintf(stderr,
+				        "decoder %s stalled (%zu/%zu bytes)\n",
+				        input ? "request" : "reply", done, n);
+				ExitProcess(2);
+			}
+			ok = WAIT_OBJECT_0 == wait;
+		}
+		if (!ok || !GetOverlappedResult(h, &io, &got, FALSE) || !got) {
+			fprintf(stderr,
+			        "decoder pipe transfer failed (Win32=%lu)\n",
+			        GetLastError());
+			ExitProcess(2);
 		}
 		done += got;
 	}
-	return 1;
+	CloseHandle(io.hEvent);
 }
 
 static void the_loop_answers_requests_and_ends_cleanly(void)
@@ -178,8 +232,8 @@ static void the_loop_answers_requests_and_ends_cleanly(void)
 	WfDecodeReply rp;
 	unsigned char *raster;
 
-	CHECK(CreatePipe(&req_r, &req_w, NULL, 0) &&
-	        CreatePipe(&rep_r, &rep_w, NULL, 0));
+	loop_pipe(&req_w, &req_r, true);
+	loop_pipe(&rep_r, &rep_w, false);
 	loop.req_r = req_r;
 	loop.rep_w = rep_w;
 	loop.code = -1;
@@ -197,23 +251,20 @@ static void the_loop_answers_requests_and_ends_cleanly(void)
 	rq.input_handle = (uint64_t)(uintptr_t)dup;
 	CHECK(sizeof msg ==
 	        wf_dwire_request_encode(&rq, NULL, msg, sizeof msg));
-	CHECK(send_all(req_w, msg, sizeof msg));
-	CHECK(recv_all(rep_r, hdr, sizeof hdr));
+	transfer_pipe(req_w, msg, NULL, sizeof msg);
+	transfer_pipe(rep_r, NULL, hdr, sizeof hdr);
 	CHECK(wf_dwire_reply_header(hdr, &rq, &rp));
 	CHECK(WF_DSTAT_OK == rp.status && 60 == rp.out_w && 40 == rp.out_h);
 	raster = malloc((size_t)rp.payload);
-	CHECK(recv_all(rep_r, raster, (size_t)rp.payload));
+	transfer_pipe(rep_r, NULL, raster, (size_t)rp.payload);
 	free(raster);
 
 	/* closing the request pipe between requests is a clean end */
 	CloseHandle(req_w);
-	CHECK(WAIT_OBJECT_0 == WaitForSingleObject(thread, 10000));
+	join_loop(thread);
 	CHECK(0 == loop.code);
-	CloseHandle(thread);
 	CloseHandle(file);
-	CloseHandle(req_r);
 	CloseHandle(rep_r);
-	CloseHandle(rep_w);
 	free(png);
 }
 
@@ -221,26 +272,19 @@ static int run_loop_with(const void *bytes, size_t n)
 {
 	HANDLE req_r = NULL, req_w = NULL, rep_r = NULL, rep_w = NULL, thread;
 	Loop loop;
-	unsigned char drain[256];
-	DWORD got;
 
-	CHECK(CreatePipe(&req_r, &req_w, NULL, 0) &&
-	        CreatePipe(&rep_r, &rep_w, NULL, 0));
+	loop_pipe(&req_w, &req_r, true);
+	loop_pipe(&rep_r, &rep_w, false);
 	loop.req_r = req_r;
 	loop.rep_w = rep_w;
 	loop.code = -1;
 	thread = CreateThread(NULL, 0, loop_thread, &loop, 0, NULL);
 	if (n) {
-		send_all(req_w, bytes, n);
+		transfer_pipe(req_w, bytes, NULL, n);
 	}
 	CloseHandle(req_w);
-	CHECK(WAIT_OBJECT_0 == WaitForSingleObject(thread, 10000));
-	(void)got;
-	(void)drain;
-	CloseHandle(thread);
-	CloseHandle(req_r);
+	join_loop(thread);
 	CloseHandle(rep_r);
-	CloseHandle(rep_w);
 	return loop.code;
 }
 
@@ -282,9 +326,9 @@ static void a_file_that_is_not_what_was_described_is_a_reply_not_a_crash(void)
 	unsigned char msg[WF_DWIRE_REQUEST_HEADER], hdr[WF_DWIRE_REPLY_HEADER];
 	WfDecodeReply rp;
 
-	CHECK(CreatePipe(&req_r, &req_w, NULL, 0) &&
-	        CreatePipe(&rep_r, &rep_w, NULL, 0) &&
-	        CreatePipe(&pr, &pw, NULL, 0));
+	loop_pipe(&req_w, &req_r, true);
+	loop_pipe(&rep_r, &rep_w, false);
+	CHECK(CreatePipe(&pr, &pw, NULL, 0));
 	CHECK(DuplicateHandle(GetCurrentProcess(), pr, GetCurrentProcess(),
 	        &dup, 0, FALSE, DUPLICATE_SAME_ACCESS));
 	loop.req_r = req_r;
@@ -298,8 +342,8 @@ static void a_file_that_is_not_what_was_described_is_a_reply_not_a_crash(void)
 	rq.input_handle = (uint64_t)(uintptr_t)dup;
 	CHECK(sizeof msg ==
 	        wf_dwire_request_encode(&rq, NULL, msg, sizeof msg));
-	CHECK(send_all(req_w, msg, sizeof msg));
-	CHECK(recv_all(rep_r, hdr, sizeof hdr));
+	transfer_pipe(req_w, msg, NULL, sizeof msg);
+	transfer_pipe(rep_r, NULL, hdr, sizeof hdr);
 	CHECK(wf_dwire_reply_header(hdr, &rq, &rp) &&
 	        WF_DSTAT_CORRUPT == rp.status && 0 == rp.payload);
 	/* a handle number that does not exist at all */
@@ -307,16 +351,13 @@ static void a_file_that_is_not_what_was_described_is_a_reply_not_a_crash(void)
 	rq.input_handle = 0x7FFF0;
 	CHECK(sizeof msg ==
 	        wf_dwire_request_encode(&rq, NULL, msg, sizeof msg));
-	CHECK(send_all(req_w, msg, sizeof msg));
-	CHECK(recv_all(rep_r, hdr, sizeof hdr));
+	transfer_pipe(req_w, msg, NULL, sizeof msg);
+	transfer_pipe(rep_r, NULL, hdr, sizeof hdr);
 	CHECK(wf_dwire_reply_header(hdr, &rq, &rp) &&
 	        WF_DSTAT_CORRUPT == rp.status);
 	CloseHandle(req_w);
-	WaitForSingleObject(thread, 10000);
-	CloseHandle(thread);
-	CloseHandle(req_r);
+	join_loop(thread);
 	CloseHandle(rep_r);
-	CloseHandle(rep_w);
 	CloseHandle(pr);
 	CloseHandle(pw);
 }
@@ -677,28 +718,42 @@ static void the_time_left_never_wraps_into_infinity(void)
 	CHECK(0 == wf_dechost_remaining_ms(1000, 5000000000ull));
 	CHECK(1 == wf_dechost_remaining_ms(1001, 1000));
 	CHECK(30000 == wf_dechost_remaining_ms(40000, 10000));
-	CHECK(INFINITE != wf_dechost_remaining_ms(0x100000000ull + 7, 0));
+	CHECK(INFINITE - 2 == wf_dechost_remaining_ms(INFINITE - 2, 0));
+	CHECK(INFINITE - 1 == wf_dechost_remaining_ms(INFINITE, 0));
+	CHECK(INFINITE - 1 == wf_dechost_remaining_ms(0x100000000ull + 7, 0));
 }
 
 int main(void)
 {
 	wchar_t *slash;
-	the_time_left_never_wraps_into_infinity();
-
+	wchar_t deadline_only[2];
 	setvbuf(stdout, NULL, _IONBF, 0);
+	the_time_left_never_wraps_into_infinity();
+	if (1 ==
+	                GetEnvironmentVariableW(
+	                        L"WF_TEST_DECHOST_DEADLINE_ONLY", deadline_only,
+	                        ARRAYSIZE(deadline_only)) &&
+	        L'1' == deadline_only[0]) {
+		return TEST_RESULT();
+	}
 	GetModuleFileNameW(NULL, g_host_exe, MAX_PATH * 2);
 	slash = wcsrchr(g_host_exe, L'\\');
 	if (slash) {
 		wcscpy_s(slash + 1, 32, L"wf_dechost.exe");
 	}
 	make_dir();
+	puts("decoder: pipe protocol");
 	the_loop_answers_requests_and_ends_cleanly();
 	a_peer_that_breaks_the_protocol_ends_the_host();
 	a_file_that_is_not_what_was_described_is_a_reply_not_a_crash();
+	puts("decoder: plain image/PDF host");
 	a_plain_host_process_decodes_and_stops();
+	puts("decoder: timeout and restart");
 	a_host_that_is_too_slow_is_killed_and_replaced();
+	puts("decoder: cancellation and host exit");
 	an_abandoned_request_gets_a_grace_then_the_host_is_killed();
 	a_host_that_dies_is_noticed_at_once();
+	puts("decoder: AppContainer");
 	an_appcontainer_host_decodes_files_it_could_never_open();
 	remove_dir();
 	if (wf_test_failures) {

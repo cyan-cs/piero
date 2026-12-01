@@ -19,17 +19,8 @@ if ($TestGroup -eq 'crash-recovery') { $TestJobs = 1 }
 . (Join-Path $PSScriptRoot 'wf_toolchain.ps1')
 Initialize-WfToolchain
 . (Join-Path $PSScriptRoot 'wf_vs.ps1')
-$vs = Find-WfVisualStudio
-$ninja = Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe'
-if (!(Test-Path -LiteralPath $ninja)) { $ninja = Find-WfNinja $vs }
-$compilerName = if ($Toolchain -eq 'clang') { 'clang-cl.exe' } else { 'cl.exe' }
-$compiler = if ($Toolchain -eq 'clang' -and $env:PIERO_LLVM_ROOT) {
-  # Keep VS environment import from selecting another LLVM in a CI job.
-  $selected = Join-Path $env:PIERO_LLVM_ROOT 'bin/clang-cl.exe'
-  if (!(Test-Path -LiteralPath $selected -PathType Leaf)) { throw 'Selected LLVM compiler is missing' }
-  (Resolve-Path -LiteralPath $selected).Path
-} else { (Get-Command $compilerName -CommandType Application -ErrorAction Stop |
-    Select-Object -First 1).Source }
+$ninja = Find-WfNinja (Find-WfVisualStudio)
+$compiler = Find-WfCompiler $Toolchain
 $compiler = $compiler.Replace('\', '/')
 $cachePath = Join-Path $BuildDirectory 'CMakeCache.txt'
 if (Test-Path -LiteralPath $cachePath) {
