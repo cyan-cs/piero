@@ -1,0 +1,4 @@
+/* Generated from packaging/update-keys.txt. */
+static const char *const update_keys[] = {
+@WF_UPDATE_KEYS@        NULL
+};

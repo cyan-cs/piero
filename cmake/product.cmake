@@ -26,6 +26,22 @@ configure_file("${PROJECT_SOURCE_DIR}/cmake/version.h.in"
 configure_file("${PROJECT_SOURCE_DIR}/cmake/project_info.h.in"
   "${PROJECT_BINARY_DIR}/generated/wf_project_info.h" @ONLY)
 
+set(update_key_file "${PROJECT_SOURCE_DIR}/packaging/update-keys.txt")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${update_key_file}")
+file(STRINGS "${update_key_file}" update_public_keys)
+set(WF_UPDATE_KEYS "")
+foreach(key IN LISTS update_public_keys)
+  if(NOT key MATCHES "^#" AND NOT key STREQUAL "")
+    string(LENGTH "${key}" key_len)
+    if(NOT key_len EQUAL 128 OR NOT key MATCHES "^[0-9a-f]+$")
+      message(FATAL_ERROR "Invalid P-256 public key in packaging/update-keys.txt")
+    endif()
+    string(APPEND WF_UPDATE_KEYS "        \"${key}\",\n")
+  endif()
+endforeach()
+configure_file("${PROJECT_SOURCE_DIR}/cmake/update_keys.h.in"
+  "${PROJECT_BINARY_DIR}/generated/wf_update_keys.h" @ONLY)
+
 # Translation editing has one source of truth: UTF-8 INI.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${PROJECT_SOURCE_DIR}/languages/en.ini" "${PROJECT_SOURCE_DIR}/languages/ja.ini"
@@ -44,6 +60,7 @@ add_library(wfcore STATIC
   src/base/wf_status.c
   src/async/wf_workcore.c
   src/update/wf_update.c
+  src/update/wf_update_manifest.c
   src/ui/wf_app_updates.c
   src/base/wf_buf.c
   src/base/wf_slotfile.c
@@ -180,6 +197,10 @@ add_dependencies(wfcore wf_languages)
 
 add_executable(piero src/main.c src/main_editor.c src/main_recovery.c src/main_session.c src/main_pump.c src/term/wf_term.c src/fs/wf_enum_win.c
   src/update/wf_update_win.c
+  src/update/wf_update_signature_win.c
+  src/update/wf_update_stage_win.c
+  src/update/wf_update_apply_win.c
+  src/update/wf_update_bundle_win.c
   src/config/wf_config_win.c
   src/path/cwd_neutralize.c
   src/fs/wf_fsworker.c src/fs/wf_watch_win.c
@@ -187,7 +208,7 @@ add_executable(piero src/main.c src/main_editor.c src/main_recovery.c src/main_s
   src/xfer/wf_probe_win.c src/xfer/wf_xferworker.c src/wfile.manifest)
 
 target_link_libraries(piero PRIVATE wfstate wfoldstate wfarchive wfcore wfstorage wfdiagnostics wflaunch wfefile wfcopyengine wfsmartgo wfsession wfclip wflock wfhash wfgit wfdecode advapi32 delayimp)
-target_link_libraries(piero PRIVATE winhttp)
+target_link_libraries(piero PRIVATE winhttp bcrypt)
 target_include_directories(piero PRIVATE "${PROJECT_BINARY_DIR}/generated")
 
 target_link_options(piero PRIVATE

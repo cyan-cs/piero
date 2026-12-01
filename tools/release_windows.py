@@ -11,6 +11,8 @@ from build_version import VERSION, valid
 
 BASE_VERSION = '0.0.3-dev'
 ASSET_NAMES = ('piero-windows-x64.zip', 'piero-Setup-x64.exe')
+UPDATE_PROOFS = ('piero-update-v1.txt', 'piero-update-v1.sig')
+UPDATE_ASSET_MAX = 128 * 1024 * 1024
 VERSION_SETTING = re.compile(
     r'^set\(PIERO_VERSION "([^"]+)" CACHE STRING "piero version \(SemVer\)"\)$',
     re.MULTILINE)
@@ -44,8 +46,12 @@ def is_candidate(version, tags, releases):
     return key > max(published)
 
 
-def command(*args):
-    return subprocess.run(args, check=True, stdout=subprocess.PIPE,
+def command(*args, signing_key=None):
+    env = {k: v for k, v in os.environ.items() if k != 'PIERO_UPDATE_SIGNING_KEY'}
+    if signing_key:
+        env['PIERO_UPDATE_SIGNING_KEY'] = signing_key
+        env.pop('GH_TOKEN', None)
+    return subprocess.run(args, check=True, stdout=subprocess.PIPE, env=env,
                           encoding='utf-8', timeout=300).stdout
 
 
@@ -101,6 +107,40 @@ def package_digest(directory):
     return digest.hexdigest()
 
 
+def update_manifest(sha, version, package):
+    if not re.fullmatch(r'[0-9a-f]{40}', sha) or not version_key(version)[1]:
+        raise ValueError('Updates require a stable release and its exact commit')
+    lines = ['PIERO-UPDATE 1', version, 'windows\tx64\t22000', sha]
+    for name in ASSET_NAMES:
+        path = package / name
+        size = path.stat().st_size
+        if not 0 < size <= UPDATE_ASSET_MAX:
+            raise ValueError(f'Update asset exceeds size bounds: {name}')
+        with path.open('rb') as source:
+            digest = hashlib.file_digest(source, 'sha256').hexdigest()
+        lines.append(f'{name}\t{size}\t{digest}')
+    return ('\n'.join(lines) + '\n').encode('ascii')
+
+
+def signed_update_assets(sha, version, package, approved_digest):
+    key = os.environ.get('PIERO_UPDATE_SIGNING_KEY')
+    if not key or not version_key(version)[1]:
+        return ()
+    manifest, signature = (package / name for name in UPDATE_PROOFS)
+    data = update_manifest(sha, version, package)
+    with manifest.open('xb') as output:
+        output.write(data)
+    # Keep the key in the protected process environment, out of arguments/logs.
+    command('pwsh', '-NoProfile', '-NonInteractive', '-File',
+            str(Path(__file__).with_name('sign_update.ps1')),
+            str(manifest), str(signature), signing_key=key)
+    if (signature.stat().st_size != 64 or manifest.read_bytes() != data or
+            update_manifest(sha, version, package) != data or
+            package_digest(package) != approved_digest):
+        raise ValueError('Signed manifest no longer matches the approved package')
+    return UPDATE_PROOFS
+
+
 def publish(sha, version, package, expected_digest):
     digest = package_digest(package)
     if digest != expected_digest:
@@ -110,6 +150,7 @@ def publish(sha, version, package, expected_digest):
     if not eligible(sha, version):
         print('No new release to publish')
         return
+    proofs = signed_update_assets(sha, version, package, digest)
     tag = f'v{version}'
     # The create-only API rejects a tag claimed by another publisher.
     ref = api('git/refs', '--method', 'POST', '-f', f'ref=refs/tags/{tag}', '-f', f'sha={sha}')
@@ -118,7 +159,7 @@ def publish(sha, version, package, expected_digest):
         raise ValueError('GitHub did not confirm the new release tag')
     flags = ('--prerelease', '--latest=false') if not version_key(version)[1] else ()
     print(command('gh', 'release', 'create', tag,
-                  *(str(package / name) for name in ASSET_NAMES), '--verify-tag',
+                  *(str(package / name) for name in (*ASSET_NAMES, *proofs)), '--verify-tag',
                   '--repo', os.environ['GITHUB_REPOSITORY'], '--generate-notes',
                   '--title', tag, *flags).strip())
 

@@ -34,7 +34,8 @@ Before moving, deleting or overwriting important files, read [safety](safety.md)
 Overwrites cannot be undone; Undo is limited to selected operations in the current run.
 
 A separate prompt asks whether release checks may contact GitHub; the default is off.
-Checks fetch release information only. Downloads and installation remain manual.
+Automatic checks fetch release information. A build with a trusted release key
+can download and apply a signed package from Settings for either distribution.
 See [updates](updates.md).
 
 ## Settings and saved data

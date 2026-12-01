@@ -973,6 +973,7 @@ static void product_idle_measure(Product *pr, double startup_ms)
 	PROCESS_MEMORY_COUNTERS_EX memory = {0};
 	FILETIME created, exited, kernel, user;
 	ULARGE_INTEGER before, after;
+	DWORD handles;
 	double start = now_ms();
 	memory.cb = sizeof memory;
 	if (!GetProcessTimes(
@@ -987,7 +988,8 @@ static void product_idle_measure(Product *pr, double startup_ms)
 	if (!GetProcessTimes(
 	            pr->p.pi.hProcess, &created, &exited, &kernel, &user) ||
 	        !K32GetProcessMemoryInfo(pr->p.pi.hProcess,
-	                (PROCESS_MEMORY_COUNTERS *)&memory, sizeof memory)) {
+	                (PROCESS_MEMORY_COUNTERS *)&memory, sizeof memory) ||
+	        !GetProcessHandleCount(pr->p.pi.hProcess, &handles)) {
 		return;
 	}
 	after.LowPart = kernel.dwLowDateTime;
@@ -997,11 +999,11 @@ static void product_idle_measure(Product *pr, double startup_ms)
 	snprintf(pr->output, sizeof pr->output,
 	        "startup_to_listing_conpty_ms=%.3f\nworking_set_bytes=%"
 	        "zu\nprivate_bytes=%zu\nidle_cpu_ms=%.3f\nidle_window_ms=%."
-	        "3f\n",
+	        "3f\nhandles=%lu\n",
 	        startup_ms, (size_t)memory.WorkingSetSize,
 	        (size_t)memory.PrivateUsage,
 	        (double)(after.QuadPart - before.QuadPart) / 10000.0,
-	        now_ms() - start);
+	        now_ms() - start, handles);
 	ev_write_text(pr->e, L"artifacts\\ui-performance.txt", pr->output);
 }
 
@@ -3465,6 +3467,7 @@ typedef enum
 	PRODUCT_FULL,
 	PRODUCT_UI,
 	PRODUCT_FILE_OPS,
+	PRODUCT_STARTUP_IDLE,
 	PRODUCT_PICTURES /* pictures and PDF only, the quick one to mutate */
 } ProductScope;
 
@@ -3490,6 +3493,7 @@ static int scn_product(Ev *e, ProductScope scope)
 	int rc = 1;
 	bool ui_only = scope == PRODUCT_UI;
 	bool file_ops = scope == PRODUCT_FILE_OPS;
+	bool startup_idle = scope == PRODUCT_STARTUP_IDLE;
 	int prerequisite;
 	double phase_started = now_ms();
 
@@ -3498,7 +3502,7 @@ static int scn_product(Ev *e, ProductScope scope)
 	        product_phase_result(#call, (call), phase_started))
 
 	product_phase_log("prerequisites", "begin", phase_started);
-	if (!file_ops && (prerequisite = require_appcontainer(e)) != 0) {
+	if (!file_ops && !startup_idle && (prerequisite = require_appcontainer(e)) != 0) {
 		product_phase_log("prerequisites",
 		        77 == prerequisite ? "skipped" : "failed",
 		        phase_started);
@@ -3511,7 +3515,7 @@ static int scn_product(Ev *e, ProductScope scope)
 		product_phase_log("prerequisites", "failed", phase_started);
 		return 1;
 	}
-	if (!PRODUCT_PHASE(p0_lab_open(&pr.lab, "product", 1))) {
+	if (!PRODUCT_PHASE(p0_lab_open(&pr.lab, "product", !startup_idle))) {
 		ev_check(e, "isolated_fixture", 0, "owned NTFS root",
 		        "unavailable", 0);
 		return 1;
@@ -3530,7 +3534,14 @@ static int scn_product(Ev *e, ProductScope scope)
 		return prerequisite;
 	}
 	product_phase_log("prerequisites", "done", phase_started);
-	if (PRODUCT_PICTURES == scope) {
+	if (startup_idle) {
+		if (PRODUCT_PHASE(product_setup(&pr)) &&
+		        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+		                pr.browse, -1, pr.path8, sizeof pr.path8, NULL, NULL) &&
+		        PRODUCT_PHASE(product_exit(&pr))) {
+			rc = e->fails ? 1 : 0;
+		}
+	} else if (PRODUCT_PICTURES == scope) {
 		if (PRODUCT_PHASE(product_setup(&pr)) &&
 		        PRODUCT_PHASE(product_pictures(&pr)) &&
 		        PRODUCT_PHASE(product_picture_failures(&pr)) &&
@@ -4378,7 +4389,7 @@ int wmain(int argc, wchar_t **argv)
 		      "shutdown-go|state-gate|first-run|pictures|listing|"
 		      "dirsize|continue|watch|clipboard|lock|ntfsfacts|hash|"
 		      "tabs|search|dupes|terminal-here|resources|git|images|"
-		      "preview-idle"
+		      "preview-idle|startup-idle"
 		      " --child <p0_terminal.exe> --results <root> [--label x] "
 		      "[--reps n]\n",
 		        stderr);
@@ -4405,7 +4416,8 @@ int wmain(int argc, wchar_t **argv)
 	        !wcscmp(scenario, L"terminal-here") ||
 	        !wcscmp(scenario, L"resources") || !wcscmp(scenario, L"git") ||
 	        !wcscmp(scenario, L"images") ||
-	        !wcscmp(scenario, L"preview-idle")) {
+	        !wcscmp(scenario, L"preview-idle") ||
+	        !wcscmp(scenario, L"startup-idle")) {
 		test = "PRODUCT-TUI";
 	} else if (!wcscmp(scenario, L"confirm")) {
 		test = "P0-T05";
@@ -4437,6 +4449,8 @@ int wmain(int argc, wchar_t **argv)
 		rc = scn_keyboard(&ev);
 	} else if (!wcscmp(scenario, L"file-ops")) {
 		rc = scn_product(&ev, PRODUCT_FILE_OPS);
+	} else if (!wcscmp(scenario, L"startup-idle")) {
+		rc = scn_product(&ev, PRODUCT_STARTUP_IDLE);
 	} else if (!wcscmp(scenario, L"pictures")) {
 		rc = scn_product(&ev, PRODUCT_PICTURES);
 	} else if (!wcscmp(scenario, L"state-gate")) {

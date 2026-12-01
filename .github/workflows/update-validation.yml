@@ -1,0 +1,84 @@
+name: Update validation
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/update-validation.yml'
+      - 'packaging/**'
+      - 'src/update/**'
+      - 'tests/*update*'
+      - 'cmake/tests.cmake'
+      - 'tools/p0/p0_conpty_host.c'
+      - 'tools/release_windows.py'
+      - 'tools/sign_update.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: clang, compiler: clang-cl.exe, sanitize: 'OFF'}
+          - {name: msvc, compiler: cl.exe, sanitize: 'OFF'}
+          - {name: sanitizer, compiler: clang-cl.exe, sanitize: 'ON'}
+    name: Update / ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - if: matrix.name == 'clang'
+        uses: ./.github/actions/setup-ci-inno
+      - name: Run isolated updater tests
+        shell: pwsh
+        env:
+          WF_UPDATE_COMPILER: ${{ matrix.compiler }}
+          WF_UPDATE_SANITIZE: ${{ matrix.sanitize }}
+        run: |
+          . ./tools/wf_toolchain.ps1
+          Initialize-WfToolchain
+          . ./tools/wf_vs.ps1
+          $ninja = Find-WfNinja (Find-WfVisualStudio)
+          $compiler = (Get-Command $env:WF_UPDATE_COMPILER -CommandType Application).Source
+          cmake -S . -B out/update-validation -G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja" "-DCMAKE_C_COMPILER=$compiler" -DCMAKE_BUILD_TYPE=Debug "-DWF_SANITIZE=$env:WF_UPDATE_SANITIZE"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build out/update-validation --parallel 4 --target piero piero_path p0_conpty_host test_updates test_update_worker test_update_stage test_update_manifest test_update_bundle test_update_host
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ctest --test-dir out/update-validation -R '^(updates|update_worker|update_stage|update_manifest|update_bundle|update_transaction)$' --output-on-failure --no-tests=error
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($env:WF_UPDATE_SANITIZE -eq 'ON') {
+            $asan = Select-String -Path out/update-validation/CMakeCache.txt -Pattern '^WF_ASAN_DLL:FILEPATH=(.+)$'
+            if (!$asan -or !(Test-Path -LiteralPath $asan.Matches[0].Groups[1].Value -PathType Leaf)) {
+              throw 'The sanitizer runtime recorded by CMake is missing'
+            }
+            $env:PATH = "$(Split-Path -Parent $asan.Matches[0].Groups[1].Value);$env:PATH"
+          }
+          $env:PIERO_TEST_CNG_VERIFIER = (Resolve-Path out/update-validation/test_update_manifest.exe).Path
+          python -m unittest discover -s tests -p test_release_windows.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/test_update_signed_e2e.py out/update-validation/test_update_worker.exe out/update-validation/test_update_host.exe
+          exit $LASTEXITCODE
+      - name: Run installation, upgrade and uninstall smoke test
+        if: matrix.name == 'clang'
+        shell: pwsh
+        run: |
+          python tests/test_update_installer.py out/update-validation/test_update_host.exe out/update-validation/piero_path.exe
+          exit $LASTEXITCODE
+      - name: Measure normal startup and idle resources
+        if: matrix.name == 'clang'
+        shell: pwsh
+        run: |
+          $app = (Resolve-Path out/update-validation/piero.exe).Path
+          $results = Join-Path $env:RUNNER_TEMP 'piero-update-startup'
+          & out/update-validation/p0_conpty_host.exe --scenario startup-idle --child $app --results $results
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $measurement = Get-ChildItem -LiteralPath $results -Recurse -Filter ui-performance.txt
+          if (!$measurement) { throw 'Startup measurement is missing' }
+          $measurement | Get-Content

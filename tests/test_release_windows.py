@@ -1,6 +1,10 @@
 """Check release decisions without writing to GitHub."""
 import json
+import hashlib
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,6 +15,91 @@ import release_windows as release
 
 
 class ReleaseWindows(unittest.TestCase):
+    def test_signer_uses_only_pinned_p256_keys(self):
+        pwsh = shutil.which('pwsh')
+        if not pwsh:
+            self.assertFalse(os.environ.get('GITHUB_ACTIONS'), 'CI needs PowerShell 7')
+            self.skipTest('PowerShell 7 is unavailable')
+        generate = (
+            '$key=[Security.Cryptography.ECDsa]::Create('
+            '[Security.Cryptography.ECCurve+NamedCurves]::nistP256);'
+            '$point=$key.ExportParameters($false);'
+            '[Convert]::ToBase64String($key.ExportPkcs8PrivateKey());'
+            '([Convert]::ToHexString($point.Q.X)+[Convert]::ToHexString($point.Q.Y)).ToLowerInvariant();'
+            '$key.Dispose()'
+        )
+        result = subprocess.run([pwsh, '-NoProfile', '-NonInteractive', '-Command', generate],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0)
+        secret, pin = result.stdout.splitlines()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'tools').mkdir()
+            (root / 'packaging').mkdir()
+            script = root / 'tools' / 'sign_update.ps1'
+            shutil.copyfile(Path(release.__file__).with_name(script.name), script)
+            pins = root / 'packaging' / 'update-keys.txt'
+            manifest, signature = root / 'manifest', root / 'signature'
+            for name in release.ASSET_NAMES:
+                (root / name).write_bytes(name.encode('ascii'))
+            manifest.write_bytes(release.update_manifest('a' * 40, '1.0.2', root))
+            args = [pwsh, '-NoProfile', '-NonInteractive', '-File',
+                    str(script), str(manifest), str(signature)]
+            env = dict(os.environ, PIERO_UPDATE_SIGNING_KEY=secret)
+            pins.write_text('0' * 128 + '\n', encoding='ascii')
+            result = subprocess.run(args, env=env, capture_output=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(signature.exists())
+            pins.write_text(pin + '\n', encoding='ascii')
+            result = subprocess.run(args, env=env, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(signature.stat().st_size, 64)
+            cng = os.environ.get('PIERO_TEST_CNG_VERIFIER')
+            if cng:
+                verify = [cng, pin, str(manifest), str(signature)]
+                subprocess.run(verify, check=True, timeout=10, capture_output=True)
+                manifest.write_bytes(manifest.read_bytes().replace(b'a' * 40, b'b' * 40))
+                self.assertNotEqual(subprocess.run(
+                    verify, timeout=10, capture_output=True).returncode, 0)
+
+    def test_manifest_binds_both_packages_and_stable_commit(self):
+        sha = 'a' * 40
+        with tempfile.TemporaryDirectory() as temp:
+            package = Path(temp)
+            for name in release.ASSET_NAMES:
+                (package / name).write_bytes(name.encode('ascii'))
+            raw = release.update_manifest(sha, '1.0.2', package)
+            rows = raw.decode('ascii').splitlines()
+            self.assertEqual(rows[:4], ['PIERO-UPDATE 1', '1.0.2',
+                                        'windows\tx64\t22000', sha])
+            for name, row in zip(release.ASSET_NAMES, rows[4:], strict=True):
+                data = name.encode('ascii')
+                self.assertEqual(row, f'{name}\t{len(data)}\t{hashlib.sha256(data).hexdigest()}')
+            with self.assertRaises(ValueError):
+                release.update_manifest(sha, '1.0.2-rc.1', package)
+            with patch.dict(release.os.environ, {'PIERO_UPDATE_SIGNING_KEY': ''}):
+                self.assertEqual(release.signed_update_assets(
+                    sha, '1.0.2', package, release.package_digest(package)), ())
+            for name in release.UPDATE_PROOFS:
+                self.assertFalse((package / name).exists())
+
+    def test_drift_after_signing_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            package = Path(temp)
+            for name in release.ASSET_NAMES:
+                (package / name).write_bytes(name.encode('ascii'))
+            digest = release.package_digest(package)
+
+            def fake_sign(*args, signing_key):
+                self.assertEqual(signing_key, 'fixture')
+                Path(args[-1]).write_bytes(b'0' * 64)
+                (package / release.ASSET_NAMES[0]).write_bytes(b'changed')
+
+            with (patch.dict(release.os.environ, {'PIERO_UPDATE_SIGNING_KEY': 'fixture'}),
+                  patch.object(release, 'command', side_effect=fake_sign)):
+                with self.assertRaisesRegex(ValueError, 'approved package'):
+                    release.signed_update_assets('a' * 40, '1.0.2', package, digest)
+
     def test_semver_precedence(self):
         ordered = ('1.0.0-alpha', '1.0.0-alpha.1', '1.0.0-alpha.beta',
                    '1.0.0-beta', '1.0.0-beta.2', '1.0.0-beta.11',

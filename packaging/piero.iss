@@ -23,7 +23,9 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
 DisableProgramGroupPage=yes
-ChangesEnvironment=yes
+ChangesEnvironment=not IsUpdateStage
+Uninstallable=not IsUpdateStage
+CreateUninstallRegKey=not IsUpdateStage
 LicenseFile={#PackageDir}\LICENSE
 OutputDir={#OutputPath}
 OutputBaseFilename=piero-Setup-x64
@@ -45,7 +47,7 @@ japanese.PathChanged=PATHを安全に復元できなかったため変更して�
 english.EmptyDirectory=Choose an empty install directory and uninstall any earlier piero installation first. Existing files will not be overwritten.
 japanese.EmptyDirectory=空のインストール先を選び、旧pieroがあれば先にアンインストールしてください。既存ファイルは上書きしません。
 [Tasks]
-Name: "addtopath"; Description: "{cm:AddPath}"; Flags: unchecked
+Name: "addtopath"; Description: "{cm:AddPath}"; Flags: unchecked; Check: not IsUpdateStage
 [Files]
 Source: "{#PackageDir}\piero.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\piero-path.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -53,13 +55,56 @@ Source: "{#PackageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\LICENSES\*.txt"; DestDir: "{app}\LICENSES"; Flags: ignoreversion
 Source: "{#PackageDir}\languages\*.ini"; DestDir: "{app}\languages"; Flags: ignoreversion
 [Icons]
-Name: "{userprograms}\piero"; Filename: "{app}\piero.exe"; WorkingDir: "{%USERPROFILE|{localappdata}}"
+Name: "{userprograms}\piero"; Filename: "{app}\piero.exe"; WorkingDir: "{%USERPROFILE|{localappdata}}"; Check: not IsUpdateStage
 [Code]
+const UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B7B46C82-F7C6-49B5-83BB-CE2C9A6C902D}_is1';
+
+function IsUpdateStage: Boolean;
+begin
+  Result := ExpandConstant('{param:PIEROSTAGE|}') = '1';
+end;
+
+function PlainDirectory(const Path: String): Boolean;
+var Entry: TFindRec;
+begin
+  Result := False;
+  if FindFirst(Path, Entry) then begin
+    Result := ((Entry.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+      ((Entry.Attributes and FILE_ATTRIBUTE_REPARSE_POINT) = 0);
+    FindClose(Entry);
+  end;
+end;
+
+function ValidUpdateStage: Boolean;
+var Folder, State, Prefix, Leaf, Installed: String;
+    I: Integer;
+begin
+  Result := False;
+  if not WizardSilent or
+     not RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', Installed) or
+     not FileExists(AddBackslash(Installed) + 'piero.exe') then exit;
+  State := GetEnv('LOCALAPPDATA');
+  if (Length(State) < 3) or (Copy(State, 2, 2) <> ':\') then exit;
+  State := AddBackslash(State) + 'piero';
+  Folder := ExpandConstant('{app}');
+  Prefix := State + '\updates\image-';
+  if CompareText(Copy(Folder, 1, Length(Prefix)), Prefix) <> 0 then exit;
+  Leaf := Copy(Folder, Length(Prefix) + 1, Length(Folder));
+  if Length(Leaf) <> 16 then exit;
+  for I := 1 to Length(Leaf) do
+    if Pos(Leaf[I], '0123456789abcdef') = 0 then exit;
+  Result := PlainDirectory(State) and PlainDirectory(State + '\updates') and
+    PlainDirectory(Folder);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var Entry: TFindRec;
 begin
   Result := '';
-  if RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B7B46C82-F7C6-49B5-83BB-CE2C9A6C902D}_is1') then
+  if IsUpdateStage then begin
+    if not ValidUpdateStage then
+      Result := ExpandConstant('{cm:EmptyDirectory}');
+  end else if RegKeyExists(HKCU, UninstallKey) then
     Result := ExpandConstant('{cm:EmptyDirectory}');
   if (Result = '') and DirExists(ExpandConstant('{app}')) then
     if FindFirst(AddBackslash(ExpandConstant('{app}')) + '*', Entry) then begin
@@ -78,7 +123,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var Code: Integer;
 begin
   Code := -1;
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('addtopath') then
+  if (CurStep = ssPostInstall) and not IsUpdateStage and WizardIsTaskSelected('addtopath') then
     if not Exec(ExpandConstant('{app}\piero-path.exe'), '--add', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
       MsgBox(ExpandConstant('{cm:PathFailed}'), mbInformation, MB_OK);
 end;

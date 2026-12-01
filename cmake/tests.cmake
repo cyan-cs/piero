@@ -5,10 +5,47 @@ target_link_libraries(test_updates PRIVATE wfcore)
 add_test(NAME updates COMMAND test_updates)
 add_executable(test_update_worker tests/test_update_worker.c)
 target_include_directories(test_update_worker PRIVATE tests src)
-target_link_libraries(test_update_worker PRIVATE wfcore advapi32)
+target_sources(test_update_worker PRIVATE src/update/wf_update_signature_win.c
+  src/update/wf_update_apply_win.c src/update/wf_update_bundle_win.c
+  src/update/wf_update_stage_win.c src/config/wf_config_win.c src/path/cwd_neutralize.c)
+target_compile_definitions(test_update_worker PRIVATE WF_UPDATE_TEST_PINS)
+target_link_libraries(test_update_worker PRIVATE wfcore wfstate wfarchive wfstorage wfhash
+  advapi32 bcrypt shell32 ole32)
 add_test(NAME update_worker COMMAND test_update_worker)
 set_tests_properties(update_worker PROPERTIES LABELS non-destructive TIMEOUT 30)
 set_tests_properties(updates PROPERTIES LABELS non-destructive)
+add_executable(test_update_manifest tests/test_update_manifest.c)
+target_include_directories(test_update_manifest PRIVATE tests src)
+target_link_libraries(test_update_manifest PRIVATE wfcore bcrypt)
+add_test(NAME update_manifest COMMAND test_update_manifest)
+set_tests_properties(update_manifest PROPERTIES LABELS non-destructive TIMEOUT 30)
+add_executable(test_update_stage tests/test_update_stage.c
+  src/update/wf_update_stage_win.c src/path/cwd_neutralize.c)
+target_include_directories(test_update_stage PRIVATE tests src)
+target_link_libraries(test_update_stage PRIVATE wfcore wfstorage wfhash p0_lab advapi32 bcrypt)
+add_test(NAME update_stage COMMAND test_update_stage)
+set_tests_properties(update_stage PROPERTIES LABELS non-destructive TIMEOUT 30)
+add_executable(test_update_bundle tests/test_update_bundle.c
+  src/update/wf_update_bundle_win.c src/update/wf_update_apply_win.c
+  src/update/wf_update_signature_win.c src/update/wf_update_stage_win.c
+  src/config/wf_config_win.c src/path/cwd_neutralize.c)
+target_include_directories(test_update_bundle PRIVATE tests src)
+target_link_libraries(test_update_bundle PRIVATE
+  wfcore wfstate wfarchive wfstorage wfhash p0_lab advapi32 bcrypt shell32 ole32)
+add_test(NAME update_bundle COMMAND test_update_bundle)
+set_tests_properties(update_bundle PROPERTIES LABELS non-destructive TIMEOUT 30)
+add_executable(test_update_host tests/update_test_host.c
+  src/update/wf_update_bundle_win.c src/update/wf_update_apply_win.c
+  src/update/wf_update_stage_win.c src/config/wf_config_win.c
+  src/path/cwd_neutralize.c)
+target_include_directories(test_update_host PRIVATE src)
+target_compile_definitions(test_update_host PRIVATE WF_UPDATE_TEST_CHECKPOINTS WF_UPDATE_TEST_PINS)
+target_link_libraries(test_update_host PRIVATE
+  wfcore wfstate wfarchive wfstorage wfhash wfefile advapi32 bcrypt shell32 ole32)
+add_test(NAME update_transaction COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_update_transaction.py
+  $<TARGET_FILE:test_update_host>)
+set_tests_properties(update_transaction PROPERTIES LABELS non-destructive TIMEOUT 60)
 add_executable(test_installer_path tests/test_installer_path.c tools/path_entry.c)
 target_include_directories(test_installer_path PRIVATE tests tools)
 add_test(NAME installer_path COMMAND test_installer_path)

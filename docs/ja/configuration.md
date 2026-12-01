@@ -42,6 +42,7 @@ text_fallback_encoding = cp932
 [updates]
 enabled = false
 consent_recorded = false
+auto_download = false
 
 [copy]
 verify = sha256
@@ -129,8 +130,10 @@ UTF-8の下書き本文が2 MiBを超える場合は対象外です。サイズ�
 
 `[updates] enabled`は、`consent_recorded=true`を保存したあとで、リリース情報の自動確認を
 許可します。既定はどちらもfalseです。設定が不正なときは、自動確認は無効です。
-設定 > 更新では、自動確認が無効でも、手動で確認できます。更新ファイルのダウンロードや
-インストールは行いません。[更新](updates.md)を参照してください。
+設定 > 更新では、自動確認が無効でも手動で確認できます。`[updates] auto_download` は、
+署名付きポータブル ZIP の自動取得を別途許可する設定で、既定は false です。
+設定で更新の適用方法を選べます。
+[更新](updates.md)を参照してください。
 
 ## タブと場所
 

@@ -13,7 +13,62 @@ WfStatus wf_main_request_update(void *context, bool manual)
 		return WF_E_ACCESS;
 	}
 	lp->updates = wf_update_start(WF_VERSION, manual);
+	lp->update_operation = WF_UPDATE_CHECK;
 	return lp->updates ? WF_OK : WF_E_NOMEM;
+}
+
+WfStatus wf_main_download_update(void *context, WfUpdateOperation operation)
+{
+	Loop *lp = context;
+	if (lp->updates ||
+	        lp->app.update_result.state != WF_UPDATE_SIGNED_MANIFEST) {
+		return WF_E_ACCESS;
+	}
+	lp->updates = wf_update_download(WF_VERSION, lp->update_state_dir,
+	        lp->app.update_result.latest, operation);
+	lp->update_operation = operation;
+	return lp->updates ? WF_OK : WF_E_ACCESS;
+}
+
+bool wf_main_update_idle(const Loop *lp)
+{
+	return !lp->updates && !lp->app.copy_jobs && !lp->app.edit_busy &&
+	        !lp->app.move.active && !lp->app.launch_busy &&
+	        lp->app.xfer_busy == WF_XB_IDLE && !wf_app_batch_busy(&lp->app) &&
+	        (!lp->editor || !wf_es_buffer_count(lp->editor));
+}
+
+bool wf_main_prepare_update(void *context, int action)
+{
+	Loop *lp = context;
+	if (!action) {
+		lp->update_tag[0] = 0;
+		lp->app.update_pending = false;
+		return true;
+	}
+	if (lp->app.update_result.state != WF_UPDATE_DOWNLOADED ||
+	        lp->update_operation == WF_UPDATE_CHECK ||
+	        (lp->update_operation == WF_UPDATE_DOWNLOAD_INSTALLER &&
+	                !lp->update_is_installed) ||
+	        (action == 1 && !wf_main_update_idle(lp))) {
+		return false;
+	}
+	strcpy_s(lp->update_tag, sizeof lp->update_tag,
+	        lp->app.update_result.latest);
+	lp->update_restart = action == 1;
+	lp->update_installer =
+	        lp->update_operation == WF_UPDATE_DOWNLOAD_INSTALLER;
+	lp->app.update_pending = true;
+	if (action == 1) {
+		lp->app.quit_now = true;
+	}
+	return true;
+}
+
+void wf_main_cancel_update(void *context)
+{
+	Loop *lp = context;
+	wf_update_cancel(lp->updates);
 }
 static bool pump_update(Loop *lp)
 {
@@ -24,8 +79,22 @@ static bool pump_update(Loop *lp)
 	}
 	wf_update_release(lp->updates);
 	lp->updates = NULL;
-	if (!manual && !lp->config->update_checks) {
+	if (!manual && lp->update_operation == WF_UPDATE_CHECK &&
+	        !lp->config->update_checks) {
 		return false;
+	}
+	if (!manual && lp->update_operation == WF_UPDATE_CHECK &&
+	        result.state == WF_UPDATE_AVAILABLE &&
+	        lp->config->update_auto_download &&
+	        wf_update_allowed(lp->config->update_checks, lp->config->update_consent,
+	                !lp->config->updates_blocked, false)) {
+		lp->updates = wf_update_auto_download(
+		        WF_VERSION, lp->update_state_dir, result.latest);
+		if (lp->updates) {
+			lp->update_operation = WF_UPDATE_DOWNLOAD_PORTABLE;
+			lp->app.update_progress = 0;
+			result.state = WF_UPDATE_DOWNLOADING;
+		}
 	}
 	wf_app_update_complete(&lp->app, &result);
 	return result.state == WF_UPDATE_AVAILABLE ||
@@ -783,6 +852,13 @@ int wf_main_run_loop(Loop *lp)
 		        timeout, wf_main_session_timeout(lp, GetTickCount64()));
 		timeout = min_u32(
 		        timeout, wf_main_idle_timeout(lp, GetTickCount64()));
+		if (lp->updates && lp->app.mode == &WF_MODE_SETTINGS &&
+		        lp->app.update_result.state == WF_UPDATE_DOWNLOADING) {
+			unsigned progress = wf_update_progress(lp->updates);
+			dirty |= progress != lp->app.update_progress;
+			lp->app.update_progress = progress;
+			timeout = min_u32(timeout, 125);
+		}
 		if (dirty) {
 			timeout = min_u32(timeout, 16);
 		}

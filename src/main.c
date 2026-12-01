@@ -1,4 +1,7 @@
 #include "main_loop.h"
+#include "base/wf_macro.h"
+#include "update/wf_update_signature_win.h"
+#include "update/wf_update_apply_win.h"
 #include "wf_syntax_pin.h"
 #include "recovery/wf_old_state.h"
 static bool language_arg(const wchar_t *text, int *setting);
@@ -990,6 +993,10 @@ static void settings_apply(void *ctx, const WfConfig *config, bool committed)
 	if (committed && !config->update_checks) {
 		wf_update_disable_automatic(lp->updates);
 	}
+	if (committed && !config->update_auto_download &&
+	        lp->update_operation != WF_UPDATE_CHECK) {
+		wf_update_disable_automatic(lp->updates);
+	}
 	if (committed && config->update_checks) {
 		lp->update_auto_attempted = false;
 	}
@@ -1118,6 +1125,13 @@ static void configure_app(Loop *lp)
 	wf_app_set_version(&lp->app, WF_VERSION);
 	lp->app.update_context = lp;
 	lp->app.update_request = wf_main_request_update;
+	if (lp->update_state_dir && wf_update_has_keys()) {
+		lp->update_is_installed =
+		        wf_update_is_installed(lp->update_state_dir);
+		lp->app.update_download = wf_main_download_update;
+		lp->app.update_cancel = wf_main_cancel_update;
+		lp->app.update_apply = wf_main_prepare_update;
+	}
 	(void)wf_app_set_keys(&lp->app, &config->keys,
 	        1 == config->editor_keymap ? WF_KM_NANO : WF_KM_PIERO);
 	wf_app_keys_warn(&lp->app);
@@ -1263,6 +1277,7 @@ static int run(const wchar_t *start,
 	Loop lp;
 	WfStatus st;
 	int rc = 1;
+	bool apply_update = false;
 
 	memset(&lp, 0, sizeof lp);
 	lp.config = config;
@@ -1275,6 +1290,7 @@ static int run(const wchar_t *start,
 	lp.show_setup = first_run || setup_requested;
 	lp.diagnostics = diagnostics;
 	lp.launch_directory = launch_directory;
+	lp.update_state_dir = state_dir;
 	lp.launch_enabled = launch_enabled;
 	set_idle_limits(&lp);
 	wf_buf_init(&lp.out);
@@ -1291,12 +1307,20 @@ static int run(const wchar_t *start,
 	}
 	lp.app_ready = true;
 	configure_app(&lp);
+	if (lp.app.update_apply) {
+		static const WfMsg status[] = {0, MSG_UPDATE_APPLY_INTERRUPTED,
+		        MSG_UPDATE_APPLY_SELECTED, MSG_UPDATE_APPLY_FAILED,
+		        MSG_UPDATE_APPLY_ROLLED_BACK};
+		lp.app.update_apply_status =
+		        status[wf_update_apply_result(state_dir)];
+	}
 	/* after the start folder is asked for: a saved session replaces it */
 	wf_main_session_start(&lp, state_dir, continue_session);
 	if (!open_console(&lp)) {
 		goto cleanup;
 	}
 	rc = wf_main_run_loop(&lp);
+	apply_update = !rc && lp.update_tag[0] && wf_main_update_idle(&lp);
 cleanup:
 	wf_term_close(lp.term); /* NULL-safe; restores the console first */
 	if (WF_CLOSE_FORCED == wf_term_close_reason()) {
@@ -1352,6 +1376,12 @@ cleanup:
 		        "piero: diagnostics stopped safely (Win32 %lu); "
 		        "unproved logs preserved\n",
 		        lp.diagnostic_error);
+	}
+	if (!rc && apply_update &&
+	        !wf_update_schedule(lp.update_tag, lp.update_restart,
+	                lp.update_installer)) {
+		fputs("piero: could not schedule the verified update\n",
+		        stderr);
 	}
 	return rc;
 }
@@ -1808,6 +1838,9 @@ int wmain(int argc, wchar_t **argv)
 			return host_code;
 		}
 	}
+	if (wf_update_dispatch(argc, argv, &result)) {
+		return result;
+	}
 	memset(&su, 0, sizeof su);
 	su.state_pin = su.cwd_pin = INVALID_HANDLE_VALUE;
 	wf_cli_init(&su.cli);
@@ -1822,7 +1855,26 @@ int wmain(int argc, wchar_t **argv)
 		result = 2;
 	} else if (!run_utility_command(&su.cli, &result) &&
 	        load_configuration(&su) && resolve_start_directory(&su)) {
+		wchar_t original_cwd[32768];
+		DWORD original_n = GetCurrentDirectoryW(WF_ARRAY_LEN(original_cwd), original_cwd);
 		prepare_runtime_directories(&su);
+		HANDLE update_lock = INVALID_HANDLE_VALUE;
+		const wchar_t *update_state =
+		        su.state_pin != INVALID_HANDLE_VALUE ? su.state : NULL;
+		if (update_state && wf_update_has_keys()) {
+			update_lock = wf_update_instance_lock(update_state, false);
+			if (update_lock == INVALID_HANDLE_VALUE) {
+				fputs("piero: update state is busy or unavailable\n", stderr);
+				shutdown_startup(&su, 3);
+				return 3;
+			}
+			if (original_n && original_n < WF_ARRAY_LEN(original_cwd) &&
+			        wf_update_forward(update_state, original_cwd, &result)) {
+				CloseHandle(update_lock);
+				shutdown_startup(&su, result);
+				return result;
+			}
+		}
 		start_diagnostics(&su);
 		/* before any worker measures text */
 		wf_set_ambiguous_width(su.config.ambiguous_width);
@@ -1833,6 +1885,9 @@ int wmain(int argc, wchar_t **argv)
 		        launch_enabled(&su),
 		        INVALID_HANDLE_VALUE != su.state_pin ? su.state : NULL,
 		        0 != su.cli.continue_session);
+		if (update_lock != INVALID_HANDLE_VALUE) {
+			CloseHandle(update_lock);
+		}
 	}
 	shutdown_startup(&su, result);
 	return result;

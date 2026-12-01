@@ -16,8 +16,19 @@ typedef enum
 	WF_UPDATE_LIMITED,
 	WF_UPDATE_UNAVAILABLE,
 	WF_UPDATE_INVALID,
-	WF_UPDATE_THROTTLED
+	WF_UPDATE_THROTTLED,
+	WF_UPDATE_SIGNED_MANIFEST,
+	WF_UPDATE_DOWNLOADING,
+	WF_UPDATE_DOWNLOADED,
+	WF_UPDATE_DOWNLOAD_FAILED,
+	WF_UPDATE_CANCELLED
 } WfUpdateState;
+typedef enum
+{
+	WF_UPDATE_CHECK,
+	WF_UPDATE_DOWNLOAD_PORTABLE,
+	WF_UPDATE_DOWNLOAD_INSTALLER
+} WfUpdateOperation;
 typedef struct
 {
 	WfUpdateState state;
@@ -35,4 +46,5 @@ bool wf_update_due(bool enabled,
         uint64_t previous);
 bool wf_update_allowed(
         bool enabled, bool consent, bool config_valid, bool manual);
+bool wf_update_newer(const char *current, const char *stable);
 #endif

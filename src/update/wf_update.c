@@ -74,6 +74,20 @@ static bool version(const char *s, Version *v)
 	}
 	return *s == '\0';
 }
+
+bool wf_update_newer(const char *current, const char *stable)
+{
+	Version a, b;
+	if (!version(current, &a) || !version(stable, &b) || b.pre) {
+		return false;
+	}
+	for (int i = 0; i < 3; i++) {
+		if (b.part[i] != a.part[i]) {
+			return b.part[i] > a.part[i];
+		}
+	}
+	return a.pre;
+}
 typedef struct
 {
 	const char *p, *end;
@@ -323,18 +337,8 @@ WfUpdateResult wf_update_response(
 	if (j.p != j.end || seen != 7 || !version(r.latest, &b) || b.pre) {
 		return r;
 	}
-	r.state = WF_UPDATE_CURRENT;
-	for (int i = 0; i < 3; i++) {
-		if (b.part[i] != a.part[i]) {
-			if (b.part[i] > a.part[i]) {
-				r.state = WF_UPDATE_AVAILABLE;
-			}
-			return r;
-		}
-	}
-	if (a.pre) {
-		r.state = WF_UPDATE_AVAILABLE;
-	}
+	r.state = wf_update_newer(current, r.latest) ? WF_UPDATE_AVAILABLE
+	                                             : WF_UPDATE_CURRENT;
 	return r;
 }
 bool wf_update_due(

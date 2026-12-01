@@ -146,6 +146,12 @@ typedef struct
 	WfConfig *
 	        config; /* the live settings; the settings screen changes them */
 	WfUpdateWorker *updates;
+	WfUpdateOperation update_operation;
+	char update_tag[64];
+	bool update_restart;
+	bool update_installer;
+	bool update_is_installed;
+	const wchar_t *update_state_dir;
 	bool update_auto_attempted;
 	const wchar_t *config_path; /* where they are saved; NULL: nowhere */
 	WfConfigFile cfgfile; /* the file as it was last read or written */
@@ -198,6 +204,10 @@ int wf_main_forget_session(void);
 
 /* main_pump.c */
 WfStatus wf_main_request_update(void *context, bool manual);
+WfStatus wf_main_download_update(void *context, WfUpdateOperation operation);
+void wf_main_cancel_update(void *context);
+bool wf_main_prepare_update(void *context, int action);
+bool wf_main_update_idle(const Loop *lp);
 WfStatus wf_main_clip_get(void *ctx, char **utf8, size_t *n);
 WfFileTime wf_main_local_time(WfFileTime utc);
 void wf_main_diagnose(Loop *lp,

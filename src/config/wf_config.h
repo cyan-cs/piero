@@ -105,7 +105,7 @@ typedef struct
 	 * color_policy is a WfColorPolicy. Theme overrides are stored below in
 	 * customs[].theme.color[], in WfCustomSlot order; -1 keeps the base colour. */
 	int schema_version, onboarding_completed;
-	int update_checks, update_consent;
+	int update_checks, update_consent, update_auto_download;
 	int updates_blocked; /* transient: malformed/future configuration, never saved */
 	int theme, color_policy, dir_preview;
 	/* [keyboard] (profile and the Custom overrides) and the themes the user

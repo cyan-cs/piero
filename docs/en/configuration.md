@@ -43,6 +43,7 @@ text_fallback_encoding = cp932
 [updates]
 enabled = false
 consent_recorded = false
+auto_download = false
 
 [copy]
 verify = sha256
@@ -135,7 +136,9 @@ Use the current schema and defaults above.
 `[updates] enabled` permits automatic release-information checks only after
 `consent_recorded=true` has been saved. Both default to false. Invalid settings
 disable automatic checks. Settings > Updates also allows a manual check while
-automatic checks are off. No update file is downloaded or installed. See [updates](updates.md).
+automatic checks are off. `[updates] auto_download` separately permits automatic
+downloads of signed portable ZIPs and defaults to false. Select when to apply the
+update in Settings. See [updates](updates.md).
 
 ## Tabs and places
 

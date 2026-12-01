@@ -219,6 +219,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PIERO_RELEASE_APPROVAL: ${{ vars.PIERO_RELEASE_APPROVAL }}
+          PIERO_UPDATE_SIGNING_KEY: ${{ secrets.PIERO_UPDATE_SIGNING_KEY }}
           EXPECTED_PACKAGE_SHA256: ${{ needs.release_package.outputs.sha256 }}
         run: python tools/release_windows.py publish out/release "$EXPECTED_PACKAGE_SHA256"
   analysis:

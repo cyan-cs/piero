@@ -751,6 +751,12 @@ struct WfApp
 	WfSettingsPort settings_port;
 	void *update_context;
 	WfStatus (*update_request)(void *context, bool manual);
+	WfStatus (*update_download)(void *context, WfUpdateOperation operation);
+	void (*update_cancel)(void *context);
+	bool (*update_apply)(void *context, int action);
+	bool update_pending;
+	WfMsg update_apply_status;
+	unsigned update_progress;
 	WfUpdateResult update_result;
 	bool update_prompted, update_choice;
 	struct

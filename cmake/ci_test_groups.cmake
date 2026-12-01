@@ -40,7 +40,7 @@ wf_label_ci_tests(core
   sixel_worker sizeworker_bounds slot slotfile smartgo_path source_guard_faults
   sshcmd sshproc stage_faults startup state_dir syntax_codegen syntax_core
   syntax_host syntax_ui syntax_worker table tabs term_caps term_edit_input
-  term_input terminal_ui text theme treewalk undo_partial update_worker updates
+  term_input terminal_ui text theme treewalk undo_partial update_bundle update_manifest update_stage update_transaction update_worker updates
   verify vimkeys watch_close watch_notifications weakid worker_lifecycle wsl_ui
   wslops xfer
 )

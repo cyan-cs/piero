@@ -14,7 +14,7 @@ static WfUpdateState response(const char *current, const char *tag)
 	        tag);
 	return wf_update_response(current, 200, json, (size_t)n).state;
 }
-static unsigned saves, requests;
+static unsigned saves, requests, downloads, cancels;
 static bool fail_save;
 static WfStatus
 save(void *ctx, const WfConfigChange *changes, size_t n, char *why, size_t cap)
@@ -33,6 +33,20 @@ static WfStatus request(void *ctx, bool manual)
 	CHECK(manual);
 	requests++;
 	return WF_OK;
+}
+
+static WfStatus download(void *ctx, WfUpdateOperation operation)
+{
+	(void)ctx;
+	CHECK(operation == WF_UPDATE_DOWNLOAD_INSTALLER);
+	downloads++;
+	return WF_OK;
+}
+
+static void cancel_download(void *ctx)
+{
+	(void)ctx;
+	cancels++;
 }
 static void key(WfApp *app, WfKey keycode)
 {
@@ -85,6 +99,19 @@ static void ui(void)
 	CHECK(wf_app_settings_commit(
 	        &app, &app.settings.draft, false, why, sizeof why));
 	CHECK(config.update_checks && config.update_consent);
+	app.update_download = download;
+	app.update_cancel = cancel_download;
+	app.settings.item = 6;
+	app.update_result.state = WF_UPDATE_AVAILABLE;
+	WF_SETPAGE_UPDATES.event(&app, &enter);
+	CHECK(downloads == 0);
+	app.update_result.state = WF_UPDATE_SIGNED_MANIFEST;
+	WF_SETPAGE_UPDATES.event(&app, &enter);
+	CHECK(downloads == 1 &&
+	        app.update_result.state == WF_UPDATE_DOWNLOADING);
+	app.settings.item = 7;
+	WF_SETPAGE_UPDATES.event(&app, &enter);
+	CHECK(cancels == 1);
 	for (int lang = 0; lang < 2; lang++) {
 		wf_i18n_set_language(lang ? WF_UILANG_JA : WF_UILANG_EN);
 		wf_app_update_consent_begin(&app);

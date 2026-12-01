@@ -7,6 +7,13 @@ typedef struct WfUpdateWorker WfUpdateWorker;
  * starting; this function does not enforce them. Copies current and retains
  * no borrowed app/config pointers. NULL on invalid input or startup failure. */
 WfUpdateWorker *wf_update_start(const char *current, bool manual);
+WfUpdateWorker *wf_update_download(const char *current,
+        const wchar_t *state,
+        const char *expected,
+        WfUpdateOperation operation);
+unsigned wf_update_progress(WfUpdateWorker *worker);
+WfUpdateWorker *wf_update_auto_download(const char *current, const wchar_t *state,
+        const char *expected);
 HANDLE wf_update_event(const WfUpdateWorker *worker);
 /* Copies a completed result. Repeated polls return the same result; neither
  * the result nor the completion event is consumed. */
