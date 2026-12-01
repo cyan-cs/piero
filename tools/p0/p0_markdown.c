@@ -70,7 +70,7 @@ static bool md_drawn_with(Pty *p, const char *text, const char *sgr)
 static bool md_wait_count(Gate *g, const char *needle, int times, DWORD ms)
 {
 	Product *pr = &g->pr;
-	double t0 = now_ms();
+	ULONGLONG deadline = GetTickCount64() + e2e_wait_ms(ms);
 
 	do {
 		pty_snapshot(&pr->p, pr->screen, sizeof pr->screen);
@@ -78,7 +78,7 @@ static bool md_wait_count(Gate *g, const char *needle, int times, DWORD ms)
 			return true;
 		}
 		Sleep(50);
-	} while (now_ms() - t0 < (double)ms);
+	} while (GetTickCount64() < deadline);
 	return false;
 }
 

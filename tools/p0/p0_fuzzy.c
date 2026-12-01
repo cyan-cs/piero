@@ -531,8 +531,7 @@ static bool fuzzy_big_case(Ev *e)
 	 * private bytes say nothing about a leak, so there the handles alone are judged
 	 * (the sanitizer's own leak and use-after-free checks are the judge of memory) */
 	ok = ok && handles1 <= handles0 + 4 &&
-	        (GetEnvironmentVariableA("PIERO_E2E_SANITIZED", NULL, 0) ||
-	                private1 < private0 + 4u * 1024u * 1024u);
+	        (e2e_sanitized() || private1 < private0 + 4u * 1024u * 1024u);
 	ev_check(e, "fuzzybig_repeated_searches_do_not_grow", 0,
 	        "handles +4 at most, memory +4 MiB at most", seen, ok);
 	ok = ok && gate_quit(g);

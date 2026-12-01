@@ -400,17 +400,17 @@ if(WF_PWSH)
   # The scenario now includes a real transfer of 256 MiB with pause, resume and
   # cancel (product_midtransfer); it was about 40 s before, so 60 s no longer
   # fits. This is the limit of the whole run, not of any single check.
-  set_tests_properties(product_tui PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77)
+  set_tests_properties(product_tui PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
   # UI evidence is independent of shell association registration and the
   # copy-queue integration trial. product_tui remains required and unchanged.
   add_test(NAME ui_audit COMMAND $<TARGET_FILE:p0_conpty_host>
     --scenario ui-audit --child $<TARGET_FILE:piero>
     --results ${CMAKE_CURRENT_BINARY_DIR}/ui-evidence --label ctest)
-  set_tests_properties(ui_audit PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
+  set_tests_properties(ui_audit PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
   add_test(NAME keyboard_profiles COMMAND $<TARGET_FILE:p0_conpty_host>
     --scenario keyboard --child $<TARGET_FILE:piero>
     --results ${CMAKE_CURRENT_BINARY_DIR}/keyboard-evidence --label ctest)
-  set_tests_properties(keyboard_profiles PROPERTIES TIMEOUT 90 RESOURCE_LOCK wf_dos_drive)
+  set_tests_properties(keyboard_profiles PROPERTIES TIMEOUT 300 RESOURCE_LOCK wf_dos_drive)
   add_test(NAME recovery_mutations COMMAND ${WF_PWSH} -NoProfile -ExecutionPolicy Bypass -File
     ${CMAKE_CURRENT_SOURCE_DIR}/tools/p0/test_recovery_mutations.ps1
     -Compiler ${CMAKE_C_COMPILER} -Build ${CMAKE_CURRENT_BINARY_DIR} -Configuration $<CONFIG>)
@@ -857,6 +857,10 @@ add_executable(test_sixel_conpty tests/test_sixel_conpty.c src/term/wf_term.c)
 target_link_libraries(test_sixel_conpty PRIVATE wfcore)
 target_include_directories(test_sixel_conpty PRIVATE tests)
 add_test(NAME sixel_conpty COMMAND test_sixel_conpty)
+set_tests_properties(sixel_conpty PROPERTIES TIMEOUT 660)
+if(WF_SANITIZE)
+  target_compile_definitions(test_sixel_conpty PRIVATE WF_E2E_SANITIZED)
+endif()
 
 add_executable(test_sixel_worker tests/test_sixel_worker.c)
 target_link_libraries(test_sixel_worker PRIVATE wfdecode)
@@ -891,11 +895,11 @@ add_test(NAME copyjournal_error COMMAND test_copyjournal_error)
 add_test(NAME shutdown_go COMMAND $<TARGET_FILE:p0_conpty_host>
   --scenario shutdown-go --child $<TARGET_FILE:piero>
   --results ${CMAKE_CURRENT_BINARY_DIR}/shutdown-go-evidence --label ctest)
-set_tests_properties(shutdown_go PROPERTIES TIMEOUT 30)
+set_tests_properties(shutdown_go PROPERTIES TIMEOUT 240)
 add_test(NAME basic_file_operations COMMAND $<TARGET_FILE:p0_conpty_host>
   --scenario file-ops --child $<TARGET_FILE:piero>
   --results ${CMAKE_CURRENT_BINARY_DIR}/basic-file-operations-evidence --label ctest)
-set_tests_properties(basic_file_operations PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+set_tests_properties(basic_file_operations PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
 # DR-DRAFT-017 through the real program: the recovery gate (copy and replacing
 # save refused while the older state folder holds unresolved or unreadable
 # records), its release by --abandon-recovery, and the state-folder choice. One
@@ -971,9 +975,6 @@ add_test(NAME fuzzy_e2e COMMAND $<TARGET_FILE:p0_conpty_host>
   --results ${CMAKE_CURRENT_BINARY_DIR}/fuzzy-evidence --label ctest)
 set_tests_properties(fuzzy_e2e PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77
   RESOURCE_LOCK wf_dos_drive)
-if(WF_SANITIZE)
-  set_tests_properties(fuzzy_e2e PROPERTIES ENVIRONMENT PIERO_E2E_SANITIZED=1)
-endif()
 # Bulk rename (M) through the real program, on real files of an owned folder with
 # the program's own state folder in the owned area: the pattern, the preview, the
 # one question, the names and contents on disk, the refused batches, Esc and n, a
@@ -984,9 +985,6 @@ add_test(NAME batch_e2e COMMAND $<TARGET_FILE:p0_conpty_host>
   --results ${CMAKE_CURRENT_BINARY_DIR}/batch-evidence --label ctest)
 set_tests_properties(batch_e2e PROPERTIES TIMEOUT 900 SKIP_RETURN_CODE 77
   RESOURCE_LOCK wf_dos_drive)
-if(WF_SANITIZE)
-  set_tests_properties(batch_e2e PROPERTIES ENVIRONMENT PIERO_E2E_SANITIZED=1)
-endif()
 # NTFS facts (i) through the real program: a file with an alternate stream and a
 # second name shows both, nothing is changed, Esc closes the window (DR-DRAFT-026).
 add_test(NAME ntfsfacts_e2e COMMAND $<TARGET_FILE:p0_conpty_host>

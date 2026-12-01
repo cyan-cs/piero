@@ -83,6 +83,17 @@ static void delayed_frames(ULONGLONG now)
 
 int main(void)
 {
+	CHECK(e2e_profile_ms(false, false) == 15000);
+	CHECK(e2e_profile_ms(true, false) == 30000);
+	CHECK(e2e_profile_ms(false, true) == 60000);
+	CHECK(e2e_profile_ms(true, true) == 60000);
+	e2e_run_deadline = tick + 100;
+	CHECK(e2e_run_remaining_ms(200) == 100);
+	CHECK(e2e_run_remaining_ms(50) == 50);
+	tick += 100;
+	CHECK(e2e_wait_ms(0) == 0);
+	e2e_run_deadline = 0;
+	tick = 0;
 	Pty p = {0};
 	write_limit = 2;
 	write_delay = 300;
@@ -114,27 +125,28 @@ int main(void)
 	screen_feed(&p.scr, (const uint8_t *)"READY", 5);
 	p.raw_n = 5;
 	char text[256];
-	CHECK(product_wait_ms(&p, "READY", text, sizeof text, 100));
-	CHECK(tick >= 60);
+	ULONGLONG started = tick;
+	CHECK(product_wait(&p, "READY", text, sizeof text));
+	CHECK(tick - started == 60);
 	/* Old visible text must not acknowledge a partial new VT/UTF-8 update. */
 	p.scr.state = 2;
-	CHECK(!product_wait_ms(&p, "READY", text, sizeof text, 100));
+	CHECK(!product_wait_exact(&p, "READY", text, sizeof text, 100));
 	p.scr.state = 0;
 	p.scr.u8need = 3;
-	CHECK(!product_wait_ms(&p, "READY", text, sizeof text, 100));
+	CHECK(!product_wait_exact(&p, "READY", text, sizeof text, 100));
 	p.scr.u8need = 0;
 	p.capture_failed = 1;
-	CHECK(!product_wait_ms(&p, "READY", text, sizeof text, 100));
+	CHECK(!product_wait_exact(&p, "READY", text, sizeof text, 100));
 	p.capture_failed = 0;
 	erase(&p.scr, 0, 0, 3, 39);
 	delayed_console = &p;
 	delay_start = tick;
 	advance_output = delayed_frames;
-	CHECK(product_wait_ms(&p, "READY", text, sizeof text, 300));
+	CHECK(product_wait_exact(&p, "READY", text, sizeof text, 300));
 	CHECK(next_frame == 3 && tick - delay_start >= 210);
 	advance_output = NULL;
 	child_exit_at = tick + 60;
-	CHECK(!product_wait_ms(&p, "READY", text, sizeof text, 100));
+	CHECK(!product_wait_exact(&p, "READY", text, sizeof text, 100));
 	free(p.scr.cell);
 	DeleteCriticalSection(&p.lock);
 	return TEST_RESULT();

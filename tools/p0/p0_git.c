@@ -82,10 +82,10 @@ static char git_row_letter(const char *screen, const char *name)
 /* Waits (bounded) until the row of `name` ends with `letter`. */
 static bool git_wait_letter(Gate *g, const char *name, char letter, DWORD ms)
 {
-	ULONGLONG end = GetTickCount64() + ms;
+	ULONGLONG end = GetTickCount64() + e2e_wait_ms(ms);
 
 	while (GetTickCount64() < end) {
-		(void)product_wait_ms(
+		(void)product_wait_exact(
 		        &g->pr.p, name, g->pr.screen, sizeof g->pr.screen, 300);
 		if (git_row_letter(g->pr.screen, name) == letter) {
 			return true;

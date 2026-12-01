@@ -356,7 +356,7 @@ static bool session_editor(Ev *e)
 	Product *pr;
 	bool ok = false;
 	int fails = e->fails;
-	double t0;
+	ULONGLONG deadline;
 
 	if (!g || !gate_wanted("session_editor")) {
 		free(g);
@@ -402,9 +402,10 @@ static bool session_editor(Ev *e)
 	}
 	/* the checkpoint comes a second after the change, and only says
 	 * "modified" once the draft behind it was written */
-	t0 = now_ms();
+	deadline = GetTickCount64() + e2e_wait_ms(0);
 	ok = false;
-	while (now_ms() - t0 < 12000.0 && !(ok = session_says_modified(g))) {
+	while (GetTickCount64() < deadline &&
+	        !(ok = session_says_modified(g))) {
 		Sleep(100);
 	}
 	ev_check(e, "session_editor_checkpoint_says_modified", 0,

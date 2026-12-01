@@ -32,7 +32,7 @@ static bool listing_order(
         Gate *g, const char *above, const char *below, DWORD ms, int *rows)
 {
 	Product *pr = &g->pr;
-	double t0 = now_ms();
+	ULONGLONG deadline = GetTickCount64() + e2e_wait_ms(ms);
 
 	do {
 		int a, b;
@@ -45,7 +45,7 @@ static bool listing_order(
 			return true;
 		}
 		Sleep(50);
-	} while (now_ms() - t0 < (double)ms);
+	} while (GetTickCount64() < deadline);
 	return false;
 }
 

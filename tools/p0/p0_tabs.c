@@ -36,7 +36,7 @@ static bool tabs_wait(Gate *g, const char *text, DWORD ms)
 /* The title row shows the folder: true when it shows browse and not browse\a. */
 static bool tabs_at_browse(Gate *g, DWORD ms)
 {
-	ULONGLONG end = GetTickCount64() + ms;
+	ULONGLONG end = GetTickCount64() + e2e_wait_ms(ms);
 
 	do {
 		pty_snapshot(&g->pr.p, g->pr.screen, sizeof g->pr.screen);

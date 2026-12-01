@@ -15,7 +15,7 @@
 static bool dirsize_row(Gate *g, const char *name, const char *text, DWORD ms)
 {
 	Product *pr = &g->pr;
-	double t0 = now_ms();
+	ULONGLONG deadline = GetTickCount64() + e2e_wait_ms(ms);
 
 	do {
 		const char *line = pr->screen;
@@ -39,7 +39,7 @@ static bool dirsize_row(Gate *g, const char *name, const char *text, DWORD ms)
 			line = end ? end + 1 : line + n;
 		}
 		Sleep(50);
-	} while (now_ms() - t0 < (double)ms);
+	} while (GetTickCount64() < deadline);
 	return false;
 }
 

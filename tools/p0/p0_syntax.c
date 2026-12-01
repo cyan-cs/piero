@@ -320,7 +320,7 @@ static bool syn_wait_colour(
         Gate *g, const char *text, WfThemeId theme, unsigned cls, DWORD ms)
 {
 	char want[32], got[32];
-	double t0 = now_ms();
+	ULONGLONG deadline = GetTickCount64() + e2e_wait_ms(ms);
 
 	syn_color_of(theme, cls, want, sizeof want);
 	do {
@@ -329,7 +329,7 @@ static bool syn_wait_colour(
 			return true;
 		}
 		Sleep(50);
-	} while (now_ms() - t0 < (double)ms);
+	} while (GetTickCount64() < deadline);
 	{
 		unsigned char tail[16384];
 		size_t n;
@@ -695,17 +695,19 @@ static int syn_steps_editor(Ev *e, Gate *g)
 	pty_send(&g->pr.p, "X", 1);
 	ok = ok && syn_text(g, "X{", 8000);
 	{
-		double t0 = now_ms();
+		ULONGLONG deadline = GetTickCount64() + e2e_wait_ms(0);
 		bool again = false;
 
-		while (!again && now_ms() - t0 < 8000.0) {
+		while (!again && GetTickCount64() < deadline) {
 			again = syn_colour_since(
 			                g, mark, WF_THEME_SPADE, WF_SC_KEY) &&
 			        syn_colour_since(g, mark, WF_THEME_SPADE,
 			                WF_SC_BOOLEAN) &&
 			        syn_colour_since(
 			                g, mark, WF_THEME_SPADE, WF_SC_NULL);
-			Sleep(50);
+			if (!again) {
+				Sleep(50);
+			}
 		}
 		ev_check(e, "syntax_editor_colours_follow_the_typing", 0,
 		        "key, boolean and null colours after the key was typed "

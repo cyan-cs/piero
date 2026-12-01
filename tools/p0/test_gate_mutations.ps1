@@ -101,7 +101,9 @@ function Invoke-GateScenario([string]$Scenario,[string]$OnlyCase,[string]$Child,
  $evidence=Join-Path $Directory 'evidence'
  $log=Join-Path $Directory 'scenario.log'
  $previousOnly=$env:PIERO_GATE_ONLY
+ $previousTimeout=$env:PIERO_E2E_RUN_TIMEOUT_MS
  $env:PIERO_GATE_ONLY=$OnlyCase
+ $env:PIERO_E2E_RUN_TIMEOUT_MS=$RunTimeoutMs
  $clock=[Diagnostics.Stopwatch]::StartNew()
  try{
   $arguments=@('--scenario',$Scenario,'--child',('"'+$Child+'"'),
@@ -113,7 +115,10 @@ function Invoke-GateScenario([string]$Scenario,[string]$OnlyCase,[string]$Child,
    Stop-Process -Id $p.Id -Force
    throw "The $Label scenario did not finish (never a kill): $Directory"
   }
- } finally {$env:PIERO_GATE_ONLY=$previousOnly}
+ } finally {
+  $env:PIERO_GATE_ONLY=$previousOnly
+  $env:PIERO_E2E_RUN_TIMEOUT_MS=$previousTimeout
+ }
  $out=Get-Content -LiteralPath $log -Raw
  if($out -notmatch 'PRODUCT-TUI: (\d+) checks passed, (\d+) failed'){
   throw "The $Label scenario did not report its checks (never a kill): $log"

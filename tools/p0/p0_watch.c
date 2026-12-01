@@ -33,7 +33,7 @@ static double watch_cpu_ms(HANDLE process)
 /* True once `text` is no longer anywhere on the screen, within `ms`. */
 static bool watch_gone(Gate *g, const char *text, DWORD ms)
 {
-	double t0 = now_ms();
+	ULONGLONG deadline = GetTickCount64() + e2e_wait_ms(ms);
 
 	do {
 		pty_snapshot(&g->pr.p, g->pr.screen, sizeof g->pr.screen);
@@ -41,7 +41,7 @@ static bool watch_gone(Gate *g, const char *text, DWORD ms)
 			return true;
 		}
 		Sleep(20);
-	} while (now_ms() - t0 < (double)ms);
+	} while (GetTickCount64() < deadline);
 	return false;
 }
 

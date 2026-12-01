@@ -221,7 +221,7 @@ static bool lock_rename_case(Ev *e)
 	lk_after_guard();
 	pty_send(&pr->p, "y", 1);
 	ok = ok && lk_wait(g, "has closed", "close_is_verified", 15000);
-	ok = ok && WAIT_OBJECT_0 == WaitForSingleObject(h.proc, 5000);
+	ok = ok && WAIT_OBJECT_0 == WaitForSingleObject(h.proc, e2e_wait_ms(0));
 	ev_check(e, "lock_rename_helper_really_exited", 0, "process gone",
 	        ok ? "gone" : "STILL RUNNING", ok);
 	ok = ok &&
@@ -376,7 +376,7 @@ static bool lock_copy_case(Ev *e)
 	lk_after_guard();
 	pty_send(&pr->p, "k", 1);
 	ok = ok && lk_wait(g, "was ended", "end_is_verified", 15000);
-	ok = ok && WAIT_OBJECT_0 == WaitForSingleObject(h.proc, 5000);
+	ok = ok && WAIT_OBJECT_0 == WaitForSingleObject(h.proc, e2e_wait_ms(0));
 	ev_check(e, "lock_copy_helper_really_ended", 0, "process gone",
 	        ok ? "gone" : "STILL RUNNING", ok);
 	ok = ok &&

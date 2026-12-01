@@ -31,6 +31,7 @@
 #include "render/wf_theme.h"
 #include "syntax/wf_syntax_abi.h"
 #include "p0_common.h"
+#include "p0_e2e_wait.h"
 #include "p0_lab.h"
 #include "../../tests/pdf_samples.h"
 #include "../../tests/wf_test_assoc.h"
@@ -843,7 +844,29 @@ static void ev_close(Ev *e,
 
 static wchar_t g_child[MAX_PATH * 2];
 
-static int product_wait_ms(
+static ULONGLONG e2e_run_deadline;
+
+static DWORD e2e_run_remaining_ms(DWORD ms)
+{
+	if (e2e_run_deadline) {
+		ULONGLONG now = GetTickCount64();
+		if (now >= e2e_run_deadline) {
+			return 0;
+		}
+		if (e2e_run_deadline - now < ms) {
+			return (DWORD)(e2e_run_deadline - now);
+		}
+	}
+	return ms;
+}
+
+static DWORD e2e_wait_ms(DWORD minimum)
+{
+	DWORD standard = e2e_default_wait_ms();
+	return e2e_run_remaining_ms(standard > minimum ? standard : minimum);
+}
+
+static int product_wait_exact(
         Pty *p, const char *needle, char *screen, size_t cap, DWORD ms)
 {
 	ULONGLONG deadline = GetTickCount64() + ms;
@@ -882,7 +905,11 @@ static int product_wait_ms(
 		        GetTickCount64() - stable_since >= 60) {
 			return 1;
 		}
-		Sleep(10);
+		ULONGLONG now = GetTickCount64();
+		if (now >= deadline) {
+			break;
+		}
+		Sleep((DWORD)(deadline - now < 10 ? deadline - now : 10));
 	} while (GetTickCount64() < deadline);
 	printf("CONPTY wait_failed reason=%s elapsed_ms=%llu input_bytes=%zu "
 	       "output_bytes=%zu parser=%d win32=%lu\n",
@@ -892,9 +919,15 @@ static int product_wait_ms(
 	return 0;
 }
 
+static int product_wait_ms(
+        Pty *p, const char *needle, char *screen, size_t cap, DWORD minimum)
+{
+	return product_wait_exact(p, needle, screen, cap, e2e_wait_ms(minimum));
+}
+
 static int product_wait(Pty *p, const char *needle, char *screen, size_t cap)
 {
-	return product_wait_ms(p, needle, screen, cap, 4000);
+	return product_wait_ms(p, needle, screen, cap, 0);
 }
 
 static int product_file(P0Lab *lab, const wchar_t *relative, const char *text)
@@ -1026,8 +1059,9 @@ static void product_idle_measure(Product *pr, double startup_ms)
 		ok = 0;                                                        \
 		for (attempt = 0; attempt < 6 && !ok; attempt++) {             \
 			pty_send(&pr->p, keys, strlen(keys));                  \
-			ok = product_wait_ms(&pr->p, needle, pr->screen,       \
-			        sizeof pr->screen, 1500);                      \
+			ok = product_wait_exact(&pr->p, needle, pr->screen,    \
+			        sizeof pr->screen,                             \
+			        e2e_run_remaining_ms(1500));                   \
 			if (!ok && !strstr(pr->screen, "current listing"))     \
 				break;                                         \
 			if (!ok)                                               \
@@ -1944,6 +1978,7 @@ static bool wait_temp_size(
         const wchar_t *dir, long long above, DWORD limit_ms, long long *got)
 {
 	ULONGLONG t0 = GetTickCount64();
+	limit_ms = e2e_wait_ms(limit_ms);
 
 	for (;;) {
 		long long s = copy_temp_size(dir);
@@ -1965,6 +2000,7 @@ static bool screen_shows(
         Pty *p, const char *needle, char *screen, size_t cap, DWORD limit_ms)
 {
 	ULONGLONG t0 = GetTickCount64();
+	limit_ms = e2e_wait_ms(limit_ms);
 
 	do {
 		pty_snapshot(p, screen, cap);
@@ -2010,11 +2046,12 @@ static bool start_paste(Product *pr, const wchar_t *dest, long long *got)
 
 	for (attempt = 0; attempt < 8; attempt++) {
 		ULONGLONG t0 = GetTickCount64();
+		ULONGLONG deadline = t0 + e2e_wait_ms(60000);
 		unsigned spin = 0;
 		bool refused = false;
 
 		pty_send(&pr->p, "p", 1);
-		while (GetTickCount64() - t0 < 60000) {
+		while (GetTickCount64() < deadline) {
 			long long s = copy_temp_size(dest);
 
 			if (s > (2 << 20)) {
@@ -2445,7 +2482,8 @@ static bool product_editor_nano(Product *pr)
 	/* 'q' leaves the program */
 #undef NANO_STEP
 	pty_send(&p, "q", 1);
-	ok = WAIT_OBJECT_0 == WaitForSingleObject(p.pi.hProcess, 5000);
+	ok = WAIT_OBJECT_0 ==
+	        WaitForSingleObject(p.pi.hProcess, e2e_wait_ms(0));
 	ev_check(pr->e, "nano_session_exits", 0, "exit",
 	        ok ? "exited" : "running", ok);
 	{
@@ -2695,7 +2733,8 @@ static bool product_themes(Product *pr)
 	                !strstr(text, "heart"));
 	THEME_STEP("\x1b", "doc.txt", "settings_esc_after_save");
 	pty_send(&p, "q", 1);
-	ok = WAIT_OBJECT_0 == WaitForSingleObject(p.pi.hProcess, 5000);
+	ok = WAIT_OBJECT_0 ==
+	        WaitForSingleObject(p.pi.hProcess, e2e_wait_ms(0));
 	ev_check(pr->e, "themes_first_session_exits", 0, "exit",
 	        ok ? "exited" : "running", ok);
 	pty_finish(&p);
@@ -2721,7 +2760,7 @@ static bool product_themes(Product *pr)
 	        raw_has(&p, "48;2;248;250;252") &&
 	                !raw_has(&p, "48;2;15;23;42"));
 	pty_send(&p, "q", 1);
-	WaitForSingleObject(p.pi.hProcess, 5000);
+	WaitForSingleObject(p.pi.hProcess, e2e_wait_ms(0));
 	pty_finish(&p);
 
 	/* ---- NO_COLOR: no colour codes at all */
@@ -2745,7 +2784,7 @@ static bool product_themes(Product *pr)
 	        raw_has(&p,
 	                "\x1b[7m")); /* as the pseudo console re-encodes it */
 	pty_send(&p, "q", 1);
-	WaitForSingleObject(p.pi.hProcess, 5000);
+	WaitForSingleObject(p.pi.hProcess, e2e_wait_ms(0));
 	pty_finish(&p);
 	drop_config(cfg);
 
@@ -2801,7 +2840,7 @@ static bool product_themes(Product *pr)
 	        "language_smart_go_in_japanese");
 	THEME_STEP("\x1b", "doc.txt", "language_smart_go_closes");
 	pty_send(&p, "q", 1);
-	WaitForSingleObject(p.pi.hProcess, 5000);
+	WaitForSingleObject(p.pi.hProcess, e2e_wait_ms(0));
 	pty_finish(&p);
 	/* the next start, with no --language: the file decides */
 	PRODUCT_REQUIRE(theme_start(pr, &p, dir, false, NULL));
@@ -2817,7 +2856,7 @@ static bool product_themes(Product *pr)
 		return false;
 	}
 	pty_send(&p, "q", 1);
-	WaitForSingleObject(p.pi.hProcess, 5000);
+	WaitForSingleObject(p.pi.hProcess, e2e_wait_ms(0));
 	pty_finish(&p);
 	drop_config(cfg);
 
@@ -2851,7 +2890,7 @@ static bool product_themes(Product *pr)
 	        NULL == strstr(pr->screen, "browse\\child") &&
 	                NULL == strstr(pr->screen, "Opened"));
 	pty_send(&p, "q", 1);
-	WaitForSingleObject(p.pi.hProcess, 5000);
+	WaitForSingleObject(p.pi.hProcess, e2e_wait_ms(0));
 	pty_finish(&p);
 	drop_config(cfg);
 #undef THEME_CHECK
@@ -2974,7 +3013,8 @@ static bool product_keyboard(Product *pr)
 	KEY_STEP(":q\r", "doc.txt", "vim_editor_q_leaves_a_clean_file");
 	/* q is the one way out of the file manager, and it is the same as :q */
 	pty_send(&p, ":q\r", 3);
-	ok = WAIT_OBJECT_0 == WaitForSingleObject(p.pi.hProcess, 5000);
+	ok = WAIT_OBJECT_0 ==
+	        WaitForSingleObject(p.pi.hProcess, e2e_wait_ms(0));
 	ev_check(pr->e, "vim_colon_q_exits", 0, "exit",
 	        ok ? "exited" : "running", ok);
 	pty_finish(&p);
@@ -3006,7 +3046,8 @@ static bool product_keyboard(Product *pr)
 	KEY_STEP("e", "Ctrl+S", "nano_editor_shows_ctrl_keys");
 	KEY_STEP("\x18", "doc.txt", "nano_ctrl_x_leaves_a_clean_file");
 	pty_send(&p, "q", 1);
-	ok = WAIT_OBJECT_0 == WaitForSingleObject(p.pi.hProcess, 5000);
+	ok = WAIT_OBJECT_0 ==
+	        WaitForSingleObject(p.pi.hProcess, e2e_wait_ms(0));
 	ev_check(pr->e, "nano_q_exits", 0, "exit", ok ? "exited" : "running",
 	        ok);
 	pty_finish(&p);
@@ -3060,7 +3101,7 @@ static bool product_keyboard(Product *pr)
 		/* A clean editor already says Saved. Observe the changed file,
 		 * not that old status, to prove the whole batch was executed. */
 		ok = false;
-		for (ULONGLONG end = GetTickCount64() + 10000;
+		for (ULONGLONG end = GetTickCount64() + e2e_wait_ms(10000);
 		        !ok && GetTickCount64() < end;) {
 			/* A normal integrity read denies DELETE sharing and can race
 			 * the editor's save pin/rename. Observation must allow it. */
@@ -3074,7 +3115,8 @@ static bool product_keyboard(Product *pr)
 		        "Z before the long word", ok);
 		KEY_STEP("\x18", "long.txt", "word_motion_editor_exit");
 		pty_send(&p, "q", 1);
-		ok = WAIT_OBJECT_0 == WaitForSingleObject(p.pi.hProcess, 5000);
+		ok = WAIT_OBJECT_0 ==
+		        WaitForSingleObject(p.pi.hProcess, e2e_wait_ms(0));
 		KEY_CHECK("word_motion_exit", "exit", ok);
 		pty_finish(&p);
 	}
@@ -3092,7 +3134,8 @@ static bool product_exit(Product *pr)
 	HANDLE h;
 
 	pty_send(&pr->p, "q", 1);
-	ok = WAIT_OBJECT_0 == WaitForSingleObject(pr->p.pi.hProcess, 5000);
+	ok = WAIT_OBJECT_0 ==
+	        WaitForSingleObject(pr->p.pi.hProcess, e2e_wait_ms(0));
 	if (ok) {
 		GetExitCodeProcess(pr->p.pi.hProcess, &code);
 	}
@@ -3271,7 +3314,7 @@ static bool product_archive(Product *pr)
 	PRODUCT_STEP("p", "NORMAL", "archive_extract_paste");
 	{
 		wchar_t any[1100];
-		ULONGLONG end = GetTickCount64() + 15000;
+		ULONGLONG end = GetTickCount64() + e2e_wait_ms(15000);
 		bool there = false, clean = false;
 
 		swprintf(any, 1100, L"%ls\\docs\\*", dir);
@@ -3381,7 +3424,7 @@ static bool product_pictures(Product *pr)
 		/* Preserve the failure, but expand its error text: the narrow pane
 		 * elides the OS error code needed to diagnose sandbox startup. */
 		pty_send(&pr->p, "v", 1);
-		(void)product_wait_ms(
+		(void)product_wait_exact(
 		        &pr->p, "error ", pr->screen, sizeof pr->screen, 2000);
 		product_snapshot(pr, "pdf_first_page_failure_fullscreen");
 		return false;
@@ -3869,7 +3912,8 @@ static int scn_shutdown_go(Ev *e)
 	        GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0);
 	ev_check(e, "shutdown_event_delivery", 0, "console event sent",
 	        signalled ? "sent" : "unavailable", signalled);
-	exited = WAIT_OBJECT_0 == WaitForSingleObject(pr.p.pi.hProcess, 8000);
+	exited = WAIT_OBJECT_0 ==
+	        WaitForSingleObject(pr.p.pi.hProcess, e2e_wait_ms(0));
 	if (attached) {
 		FreeConsole();
 	}
@@ -4370,6 +4414,17 @@ int wmain(int argc, wchar_t **argv)
 	const char *test = "P0-T01";
 
 	QueryPerformanceFrequency(&g_freq);
+	wchar_t budget[16];
+	DWORD budget_len = GetEnvironmentVariableW(
+	        L"PIERO_E2E_RUN_TIMEOUT_MS", budget, ARRAYSIZE(budget));
+	if (budget_len && budget_len < ARRAYSIZE(budget)) {
+		wchar_t *end;
+		unsigned long ms = wcstoul(budget, &end, 10);
+		/* Reserve time for failure evidence and teardown. */
+		if (!*end && ms > 30000 && ms <= 86400000) {
+			e2e_run_deadline = GetTickCount64() + ms - 30000;
+		}
+	}
 	for (i = 1; i < argc; i++) {
 		if (!wcscmp(argv[i], L"--scenario") && i + 1 < argc) {
 			wcscpy_s(scenario, 16, argv[++i]);
@@ -4515,6 +4570,11 @@ int wmain(int argc, wchar_t **argv)
 		rc = scn_close(&ev, trace, reps > 5 ? 5 : reps, 1);
 	} else if (!wcscmp(scenario, L"ctrlc")) {
 		rc = scn_ctrlc(&ev, trace, reps > 10 ? 10 : reps);
+	}
+
+	if (rc == 1 && !e2e_run_remaining_ms(1)) {
+		fputs("ConPTY scenario exhausted its wait budget\n", stderr);
+		rc = 2; /* The Mutation runner only accepts product failures. */
 	}
 
 	{

@@ -7,6 +7,7 @@
 #include "term/wf_term.h"
 #include "render/wf_sixel.h"
 #include "wf_test.h"
+#include "../tools/p0/p0_e2e_wait.h"
 
 static int child(void)
 {
@@ -111,10 +112,20 @@ static void run_case(
 		CHECK(WriteFile(in_w, reply, (DWORD)strlen(reply), &put, NULL));
 	}
 	CHECK(WriteFile(in_w, "K", 1, &put, NULL));
-	CHECK(WAIT_OBJECT_0 == WaitForSingleObject(pi.hProcess, 6000));
+	DWORD wait_ms = e2e_default_wait_ms();
+	DWORD stopped = WaitForSingleObject(pi.hProcess, wait_ms);
+	CHECK(WAIT_OBJECT_0 == stopped);
+	if (WAIT_OBJECT_0 != stopped) {
+		TerminateProcess(pi.hProcess, 1);
+	}
 	CHECK(GetExitCodeProcess(pi.hProcess, &code) && code == 0);
 	ClosePseudoConsole(pc);
-	CHECK(WAIT_OBJECT_0 == WaitForSingleObject(reader, 3000));
+	DWORD drained = WaitForSingleObject(reader, wait_ms);
+	CHECK(WAIT_OBJECT_0 == drained);
+	if (WAIT_OBJECT_0 != drained) {
+		ExitProcess(
+		        1); /* The reader may still own the capture buffer. */
+	}
 	printf("ConPTY expected=%d bytes=%zu caps=%d sixel=%d fallback=%d\n",
 	        expected, cap->n, strstr(cap->raw, "CAPS=") != NULL,
 	        strstr(cap->raw, "\x1bP") != NULL,

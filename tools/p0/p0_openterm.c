@@ -15,7 +15,7 @@
  * arguments) as text, or NULL if it did not come within `ms`. */
 static wchar_t *openterm_report(const wchar_t *file, DWORD ms)
 {
-	ULONGLONG end = GetTickCount64() + ms;
+	ULONGLONG end = GetTickCount64() + e2e_wait_ms(ms);
 
 	do {
 		HANDLE h = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ,

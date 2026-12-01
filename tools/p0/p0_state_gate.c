@@ -505,7 +505,8 @@ static bool gate_quit(Gate *g)
 	char name[96];
 
 	pty_send(&pr->p, "q", 1);
-	ok = WAIT_OBJECT_0 == WaitForSingleObject(pr->p.pi.hProcess, 5000);
+	ok = WAIT_OBJECT_0 ==
+	        WaitForSingleObject(pr->p.pi.hProcess, e2e_wait_ms(0));
 	if (ok) {
 		GetExitCodeProcess(pr->p.pi.hProcess, &code);
 	}

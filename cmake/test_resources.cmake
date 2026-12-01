@@ -21,6 +21,21 @@ foreach(group IN LISTS WF_RELEASE_MUTATION_GROUPS)
     endif()
   endforeach()
 endforeach()
+
+# Pass the whole-scenario watchdog to the ConPTY harness so consecutive
+# functional waits leave time for failure evidence and teardown.
+foreach(test product_tui ui_audit keyboard_profiles shutdown_go
+    basic_file_operations state_gate first_run listing dirsize continue_session
+    watch_e2e clipboard_e2e markdown_e2e fuzzy_e2e batch_e2e ntfsfacts_e2e
+    hash_e2e tabs_e2e terminal_here_e2e resources_e2e git_e2e images_e2e
+    search_e2e dupes_e2e syntax_e2e pictures lock_rename_e2e lock_copy_e2e)
+  if(TEST ${test})
+    get_test_property(${test} TIMEOUT seconds)
+    math(EXPR milliseconds "${seconds} * 1000")
+    set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT
+      "PIERO_E2E_RUN_TIMEOUT_MS=${milliseconds}")
+  endif()
+endforeach()
 if(TEST clipboard_parse AND TEST release_mutations_test_clipboard)
   set_property(TEST clipboard_parse APPEND PROPERTY RESOURCE_LOCK wf_driver_test_clipboard)
 endif()

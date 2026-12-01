@@ -85,13 +85,13 @@ static bool img_screen_has(const char *s, unsigned w, unsigned h)
 static bool img_wait_dims(
         Gate *g, unsigned w, unsigned h, DWORD ms, double *peak)
 {
-	ULONGLONG end = GetTickCount64() + ms;
+	ULONGLONG end = GetTickCount64() + (peak ? ms : e2e_wait_ms(ms));
 	DWORD pid = GetProcessId(g->pr.p.pi.hProcess);
 	char needle[40];
 
 	snprintf(needle, sizeof needle, "%u x %u", w, h);
 	while (GetTickCount64() < end) {
-		(void)product_wait_ms(&g->pr.p, needle, g->pr.screen,
+		(void)product_wait_exact(&g->pr.p, needle, g->pr.screen,
 		        sizeof g->pr.screen, 150);
 		if (peak) {
 			double b = res_children_bytes(pid);
@@ -132,7 +132,7 @@ static bool img_alive(Gate *g)
  * The black 16K fixture is drawn as blanks; only the gradient has visible cells. */
 static bool img_wait_resized(Gate *g, unsigned w, unsigned h, bool black)
 {
-	ULONGLONG end = GetTickCount64() + 30000;
+	ULONGLONG end = GetTickCount64() + e2e_wait_ms(30000);
 
 	do {
 		pty_snapshot(&g->pr.p, g->pr.screen, sizeof g->pr.screen);

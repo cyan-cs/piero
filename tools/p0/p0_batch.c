@@ -27,21 +27,6 @@ static bool bt_wait(Gate *g, const char *text, DWORD ms)
 	        &g->pr.p, text, g->pr.screen, sizeof g->pr.screen, ms);
 }
 
-/* Waits until the result of a run is on the screen, whatever it says. */
-static bool bt_wait_result(Gate *g, DWORD ms)
-{
-	ULONGLONG end = GetTickCount64() + ms;
-
-	do {
-		pty_snapshot(&g->pr.p, g->pr.screen, sizeof g->pr.screen);
-		if (strstr(g->pr.screen, "Bulk rename: result")) {
-			return bt_wait(g, "Bulk rename: result", 2000);
-		}
-		Sleep(50);
-	} while (GetTickCount64() < end);
-	return false;
-}
-
 static void bt_type(Gate *g, const char *text)
 {
 	for (const char *p = text; *p; p++) {
@@ -553,7 +538,7 @@ static bool batch_cancel_case(Ev *e)
 	pty_send(&pr->p, "y", 1);
 	Sleep(150); /* a hundred steps or so are done */
 	pty_send(&pr->p, "\x1b", 1);
-	ok = bt_wait_result(g, 120000) &&
+	ok = bt_wait(g, "Bulk rename: result", 120000) &&
 	        NULL != strstr(g->pr.screen, "Cancelled:");
 	product_snapshot(pr, "batchcancel_result");
 	ev_check(e, "batchcancel_result_says_cancelled", 0,
@@ -592,7 +577,7 @@ static bool batch_crash_case(Ev *e)
 	int fails = e->fails;
 	char *before = NULL, *partial = NULL, *now = NULL;
 	wchar_t first[1100], last[1100];
-	double t0;
+	ULONGLONG deadline;
 
 	if (!g || !gate_wanted("batch_crash")) {
 		free(g);
@@ -612,8 +597,8 @@ static bool batch_crash_case(Ev *e)
 	}
 	pty_send(&pr->p, "y", 1);
 	/* the first rename is on the disk: end the program now, as a crash would */
-	t0 = now_ms();
-	while (now_ms() - t0 < 30000 &&
+	deadline = GetTickCount64() + e2e_wait_ms(30000);
+	while (GetTickCount64() < deadline &&
 	        INVALID_FILE_ATTRIBUTES == GetFileAttributesW(first)) {
 		Sleep(2);
 	}
