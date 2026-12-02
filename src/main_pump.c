@@ -804,7 +804,7 @@ static void fill_wait_handles(Loop *lp, HANDLE waits[W_COUNT])
 	        lp->syntax ? wf_synworker_event(lp->syntax) : lp->idle;
 }
 
-int wf_main_run_loop(Loop *lp)
+int wf_main_run_loop(Loop *lp, HANDLE restart_event)
 {
 	HANDLE waits[W_COUNT];
 	WfEvent deferred[EVENTS_PER_TICK + 64];
@@ -812,7 +812,15 @@ int wf_main_run_loop(Loop *lp)
 
 	fill_wait_handles(lp, waits);
 	lp->app.now_ms = GetTickCount64();
-	if (WF_OK != render(lp)) {
+	WfStatus first = render(lp);
+	if (restart_event) {
+		bool ready = first == WF_OK && SetEvent(restart_event);
+		CloseHandle(restart_event);
+		if (!ready) {
+			return 1;
+		}
+	}
+	if (first != WF_OK) {
 		return 1;
 	}
 	wf_app_on_presented(&lp->app);

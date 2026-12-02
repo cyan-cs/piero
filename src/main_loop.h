@@ -218,7 +218,7 @@ void wf_main_diagnose(Loop *lp,
 wchar_t *wf_main_current_directory(void);
 WfStatus wf_main_preview_list_submit(
         void *ctx, uint32_t gen, const wchar_t *path, const wchar_t *parent);
-int wf_main_run_loop(Loop *lp);
+int wf_main_run_loop(Loop *lp, HANDLE restart_event);
 void wf_main_release_idle_workers(Loop *lp);
 /* The screen's and the editor's way to ask Git (DR-DRAFT-038): nothing is run, and
  * no worker is made, until a request is. */

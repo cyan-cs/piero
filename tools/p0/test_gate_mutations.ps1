@@ -165,6 +165,23 @@ foreach($m in $mutants){
    exit 77
   }
   if($control.ExitCode -ne 0 -or $control.Failed -ne 0 -or $control.Passed -le 0){
+   Get-ChildItem -LiteralPath $control.Evidence -Recurse -Filter results.csv -ErrorAction SilentlyContinue |
+    ForEach-Object {
+     $report=$_
+     Import-Csv -LiteralPath $report.FullName | Where-Object result -eq 'FAIL' | ForEach-Object {
+      Write-Host "Control check $($_.check): expected [$($_.expected)], observed [$($_.observed)]"
+      if($scenario -eq 'pictures' -and $_.check -match '^[a-z0-9_]+$'){
+       $snapshot=Join-Path $report.DirectoryName ($_.check+'.txt')
+       if(Test-Path -LiteralPath $snapshot){
+        $screen=[string](Get-Content -LiteralPath $snapshot -Raw)
+        $labels=[regex]::Matches($screen,'Cannot show this file|Password-protected PDF|Wrong password|page \d+/\d+|8 x 8|PREVIEW_PANE|NORMAL') |
+         ForEach-Object Value | Sort-Object -Unique
+        Write-Host "Control screen labels: $($labels -join ', ')"
+       }
+      }
+     }
+     Write-Host "Control checks and screen snapshots: $($report.DirectoryName)"
+    }
    throw "Control failed (never a kill): $controlKey, $($control.Failed) failed checks, exit $($control.ExitCode); see $controlDir"
   }
   $controls[$controlKey]=$control

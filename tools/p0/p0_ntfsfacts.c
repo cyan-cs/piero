@@ -20,6 +20,23 @@ static bool ntfs_make_files(Gate *g)
 	return CreateHardLinkW(b, a, NULL) != 0;
 }
 
+static bool ntfs_volume_shown(const char *screen)
+{
+	const char *volume = strstr(screen, "\n Volume:");
+	const char *ntfs = volume ? strstr(volume + 1, " NTFS ") : NULL;
+	const char *end = volume ? strchr(volume + 1, '\n') : NULL;
+	return ntfs && (!end || ntfs < end);
+}
+
+static bool ntfs_screen_complete(const char *screen, const void *context)
+{
+	(void)context;
+	return strstr(screen, " INFO\n Name:      a.txt\n") &&
+	        strstr(screen, "alpha  5 bytes") &&
+	        strstr(screen, "this one and 1 other") &&
+	        ntfs_volume_shown(screen);
+}
+
 static int scn_ntfsfacts(Ev *e)
 {
 	Gate *g = calloc(1, sizeof *g);
@@ -42,9 +59,11 @@ static int scn_ntfsfacts(Ev *e)
 		goto done;
 	}
 	before = gate_tree_text(g->browse);
+	size_t bytes_before = raw_length(&g->pr.p);
 	pty_send(&g->pr.p, "i", 1);
-	ok = product_wait_ms(&g->pr.p, "alpha  5 bytes", g->pr.screen,
-	        sizeof g->pr.screen, 8000);
+	ok = product_wait_screen(&g->pr.p, g->pr.screen, sizeof g->pr.screen,
+	        ntfs_screen_complete, NULL, bytes_before + 1,
+	        e2e_wait_ms(8000));
 	product_snapshot(&g->pr, "ntfsfacts_window");
 	ev_check(e, "ntfsfacts_stream_name_and_size", 0, "alpha  5 bytes",
 	        ok ? "observed" : "missing", ok);
@@ -52,7 +71,7 @@ static int scn_ntfsfacts(Ev *e)
 	ev_check(e, "ntfsfacts_second_name_counted", 0,
 	        "2 (this one and 1 other hard links)",
 	        ok ? "observed" : "missing", ok);
-	ok = ok && NULL != strstr(g->pr.screen, "NTFS");
+	ok = ok && ntfs_volume_shown(g->pr.screen);
 	ev_check(e, "ntfsfacts_volume_is_named", 0, "NTFS in the Volume line",
 	        ok ? "observed" : "missing", ok);
 	if (!ok) {

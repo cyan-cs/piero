@@ -1272,7 +1272,8 @@ static int run(const wchar_t *start,
         const wchar_t *launch_directory,
         bool launch_enabled,
         const wchar_t *state_dir,
-        bool continue_session)
+        bool continue_session,
+        HANDLE restart_event)
 {
 	Loop lp;
 	WfStatus st;
@@ -1319,9 +1320,13 @@ static int run(const wchar_t *start,
 	if (!open_console(&lp)) {
 		goto cleanup;
 	}
-	rc = wf_main_run_loop(&lp);
+	rc = wf_main_run_loop(&lp, restart_event);
+	restart_event = NULL;
 	apply_update = !rc && lp.update_tag[0] && wf_main_update_idle(&lp);
 cleanup:
+	if (restart_event) {
+		CloseHandle(restart_event);
+	}
 	wf_term_close(lp.term); /* NULL-safe; restores the console first */
 	if (WF_CLOSE_FORCED == wf_term_close_reason()) {
 		return rc; /* crash-equivalent: the system ends the process now
@@ -1841,6 +1846,10 @@ int wmain(int argc, wchar_t **argv)
 	if (wf_update_dispatch(argc, argv, &result)) {
 		return result;
 	}
+	HANDLE restart_event = wf_update_restart_event(argc, argv);
+	if (restart_event) {
+		argc = 1;
+	}
 	memset(&su, 0, sizeof su);
 	su.state_pin = su.cwd_pin = INVALID_HANDLE_VALUE;
 	wf_cli_init(&su.cli);
@@ -1872,7 +1881,7 @@ int wmain(int argc, wchar_t **argv)
 				shutdown_startup(&su, 3);
 				return 3;
 			}
-			if (original_n &&
+			if (!restart_event && original_n &&
 			        original_n < WF_ARRAY_LEN(original_cwd) &&
 			        wf_update_forward(
 			                update_state, original_cwd, &result)) {
@@ -1890,7 +1899,7 @@ int wmain(int argc, wchar_t **argv)
 		        su.diagnostics, launch_directory(&su),
 		        launch_enabled(&su),
 		        INVALID_HANDLE_VALUE != su.state_pin ? su.state : NULL,
-		        0 != su.cli.continue_session);
+		        0 != su.cli.continue_session, restart_event);
 		if (update_lock != INVALID_HANDLE_VALUE) {
 			CloseHandle(update_lock);
 		}

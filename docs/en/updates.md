@@ -71,6 +71,11 @@ archives, partial staging directories and images with unexpected files.
 **Last update attempt** in **Settings → Updates** shows the most
 recent application result, including a rollback or an interrupted attempt.
 
+For an immediate restart, the new process acknowledges startup after its
+first successful screen draw. If it exits before acknowledging or the
+startup deadline expires, the updater stops the candidate before attempting
+to restore the previous activation.
+
 Both update formats use side-by-side activation. Keep the original executable as
 the entry point. For an installer update, the AppId registration and the file
 identity of its entry point must match. The helper checks the Setup executable

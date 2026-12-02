@@ -83,6 +83,20 @@ static void delayed_frames(ULONGLONG now)
 
 int main(void)
 {
+	const char info[] = " INFO\n Name:      a.txt\n";
+	CHECK(!ntfs_screen_complete(info, NULL));
+	CHECK(!ntfs_screen_complete(
+	        " INFO\n Name:      a.txt\n"
+	        " Streams:   alpha  5 bytes\n"
+	        " Names:     2 (this one and 1 other hard links)\n"
+	        " Volume:    unknown\n Other: NTFS \n",
+	        NULL));
+	CHECK(ntfs_screen_complete(
+	        " INFO\n Name:      a.txt\n"
+	        " Streams:   alpha  5 bytes\n"
+	        " Names:     2 (this one and 1 other hard links)\n"
+	        " Volume:    Z:\\browse\\  NTFS  serial 0000-0000\n",
+	        NULL));
 	CHECK(e2e_profile_ms(false, false) == 15000);
 	CHECK(e2e_profile_ms(true, false) == 30000);
 	CHECK(e2e_profile_ms(false, true) == 60000);

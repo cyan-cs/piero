@@ -646,6 +646,60 @@ static bool stage_installer(const wchar_t *root,
 	return ok;
 }
 
+HANDLE wf_update_restart_event(int argc, wchar_t **argv)
+{
+	wchar_t *end;
+	DWORD flags;
+	if (argc != 3 || wcscmp(argv[1], L"--piero-restart") || !*argv[2] ||
+	        wcsspn(argv[2], L"0123456789abcdef") != wcslen(argv[2])) {
+		return NULL;
+	}
+	unsigned long long value = _wcstoui64(argv[2], &end, 16);
+	HANDLE event = (HANDLE)(uintptr_t)value;
+	return !*end && value && value <= UINTPTR_MAX &&
+	                GetHandleInformation(event, &flags) &&
+	                (flags & HANDLE_FLAG_INHERIT) &&
+	                SetHandleInformation(event, HANDLE_FLAG_INHERIT, 0)
+	        ? event
+	        : NULL;
+}
+
+static bool restart_image(const wchar_t *exe,
+        const wchar_t *image,
+        const wchar_t *anchor,
+        bool *stopped)
+{
+	SECURITY_ATTRIBUTES inherit = {sizeof inherit, NULL, TRUE};
+	HANDLE event = CreateEventW(&inherit, TRUE, FALSE, NULL);
+	PROCESS_INFORMATION process;
+	wchar_t cmd[64];
+	bool ready = false;
+
+	*stopped = true;
+	if (!event) {
+		return false;
+	}
+	swprintf(cmd, WF_ARRAY_LEN(cmd), L"piero --piero-restart %llx",
+	        (unsigned long long)(uintptr_t)event);
+	if (SetEnvironmentVariableW(L"PIERO_UPDATE_ANCHOR", anchor) &&
+	        launch(exe, cmd, image, event, &process, CREATE_NEW_CONSOLE)) {
+		HANDLE waits[] = {event, process.hProcess};
+		CloseHandle(process.hThread);
+		wf_update_checkpoint_process(
+		        L"restart-created", process.hProcess);
+		DWORD wait = WaitForMultipleObjects(2, waits, FALSE, 10000);
+		ready = wait == WAIT_OBJECT_0;
+		if (!ready && wait != WAIT_OBJECT_0 + 1) {
+			(void)TerminateProcess(process.hProcess, 3);
+			*stopped = WaitForSingleObject(process.hProcess,
+			                   5000) == WAIT_OBJECT_0;
+		}
+		CloseHandle(process.hProcess);
+	}
+	CloseHandle(event);
+	return ready;
+}
+
 static int apply(const char *tag, bool restart, bool installer)
 {
 	wchar_t *state = NULL, *root = NULL, *zip = NULL, *image = NULL,
@@ -720,28 +774,14 @@ static int apply(const char *tag, bool restart, bool installer)
 	CloseHandle(lock);
 	lock = INVALID_HANDLE_VALUE;
 	if (restart) {
-		wchar_t cmd[] = L"piero";
+		bool stopped;
 		wf_update_checkpoint(L"before-restart");
-		if (SetEnvironmentVariableW(L"PIERO_UPDATE_ANCHOR", anchor) &&
-		        launch(exe, cmd, image, NULL, &process,
-		                CREATE_NEW_CONSOLE)) {
-			DWORD exit_code;
-			DWORD wait =
-			        WaitForSingleObject(process.hProcess, 1500);
-			if (wait == WAIT_FAILED ||
-			        (wait == WAIT_OBJECT_0 &&
-			                (!GetExitCodeProcess(process.hProcess,
-			                         &exit_code) ||
-			                        exit_code != 0))) {
-				rc = 3;
-			}
-			CloseHandle(process.hThread);
-			CloseHandle(process.hProcess);
-			wf_update_checkpoint(L"after-restart");
-		} else {
+		if (!restart_image(exe, image, anchor, &stopped)) {
 			rc = 3;
 		}
-		if (rc && rollback(state, root, anchor, names, &a, &previous)) {
+		wf_update_checkpoint(L"after-restart");
+		if (rc && stopped &&
+		        rollback(state, root, anchor, names, &a, &previous)) {
 			wchar_t prior[32768], start[] = L"piero";
 			if (module_path(prior) &&
 			        launch(prior, start, NULL, NULL, &process,

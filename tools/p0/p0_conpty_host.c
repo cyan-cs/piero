@@ -866,8 +866,18 @@ static DWORD e2e_wait_ms(DWORD minimum)
 	return e2e_run_remaining_ms(standard > minimum ? standard : minimum);
 }
 
-static int product_wait_exact(
-        Pty *p, const char *needle, char *screen, size_t cap, DWORD ms)
+static bool screen_contains(const char *screen, const void *needle)
+{
+	return strstr(screen, (const char *)needle) != NULL;
+}
+
+static int product_wait_screen(Pty *p,
+        char *screen,
+        size_t cap,
+        bool (*matches)(const char *, const void *),
+        const void *context,
+        size_t min_bytes,
+        DWORD ms)
 {
 	ULONGLONG deadline = GetTickCount64() + ms;
 	ULONGLONG stable_since = GetTickCount64();
@@ -901,7 +911,8 @@ static int product_wait_exact(
 			reason = "child_exit";
 			break;
 		}
-		if (complete && strstr(screen, needle) &&
+		if (complete && bytes >= min_bytes &&
+		        matches(screen, context) &&
 		        GetTickCount64() - stable_since >= 60) {
 			return 1;
 		}
@@ -917,6 +928,13 @@ static int product_wait_exact(
 	        p->input_written, bytes, parser, p->input_error);
 	fflush(stdout);
 	return 0;
+}
+
+static int product_wait_exact(
+        Pty *p, const char *needle, char *screen, size_t cap, DWORD ms)
+{
+	return product_wait_screen(
+	        p, screen, cap, screen_contains, needle, 0, ms);
 }
 
 static int product_wait_ms(

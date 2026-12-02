@@ -1,4 +1,6 @@
 """Exercise the native launch/rollback path without touching an installation."""
+import ctypes
+from ctypes import wintypes
 import hashlib
 import os
 from pathlib import Path
@@ -86,6 +88,61 @@ def test(host, scratch):
         result = wait_for_marker(done)
         assert result == expected, (result, record())
 
+    def restart(tag, expected, child_exit, delay=0, **changed):
+        observed = root / 'restart-handle'
+        ready = root / 'restart-ready'
+        observed.unlink(missing_ok=True)
+        ready.unlink(missing_ok=True)
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.GetExitCodeProcess.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [
+            ctypes.POINTER(wintypes.FILETIME)] * 4
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.GetProcessId.argtypes = [wintypes.HANDLE]
+        kernel.GetProcessId.restype = wintypes.DWORD
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        handle = None
+        try:
+            schedule(tag, 'restart', expected, PIERO_FIXTURE_RESTART_DELAY=str(delay),
+                     PIERO_FIXTURE_OBSERVER_PID=str(os.getpid()),
+                     PIERO_FIXTURE_OBSERVER_HANDLE=str(observed),
+                     PIERO_FIXTURE_READY=str(ready), **changed)
+            handle = int(observed.read_text(encoding='ascii'))
+            # A failed restart must have been reaped before apply returned.
+            wait = 0 if expected else 5000
+            assert kernel.WaitForSingleObject(handle, wait) == 0, tag
+            code = wintypes.DWORD()
+            assert kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+            assert code.value == child_exit, (tag, code.value)
+            times = [wintypes.FILETIME() for _ in range(4)]
+            assert kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times))
+            created, ended = ((t.dwHighDateTime << 32) | t.dwLowDateTime
+                              for t in times[:2])
+            elapsed = (ended - created) // 10000
+            assert elapsed >= delay, (tag, elapsed)
+            assert ready.exists() == (expected == 0), tag
+            ready_ms = ((ready.stat().st_mtime_ns // 100
+                         + 116444736000000000 - created) // 10000
+                        if ready.exists() else 'missing')
+            print(f'{tag} restart: launch=0 ms, ready={ready_ms}, '
+                  f'exit={elapsed} ms, child={code.value}, apply={expected}')
+        finally:
+            if handle is None and observed.exists():
+                handle = int(observed.read_text(encoding='ascii'))
+            if handle:
+                # Keep the observed handle open so its PID cannot be reused.
+                if kernel.WaitForSingleObject(handle, 0) == 258:
+                    owned = kernel.OpenProcess(1, False, kernel.GetProcessId(handle))
+                    if owned:
+                        kernel.TerminateProcess(owned, 3)
+                        kernel.WaitForSingleObject(handle, 5000)
+                        kernel.CloseHandle(owned)
+                kernel.CloseHandle(handle)
+
     def interrupt(phase, *args, **changed):
         process = subprocess.run([str(host), *args],
                                  env=dict(env, PIERO_FIXTURE_CRASH=phase, **changed),
@@ -113,7 +170,7 @@ def test(host, scratch):
     schedule('v99.0.1', 'exit', 3, PIERO_FIXTURE_BAD_PROBE='1')
     assert record() == (1, b'v99.0.0'), record()
     assert status() == b'\3', status()
-    schedule('v99.0.1', 'restart', 3, PIERO_FIXTURE_BAD_RESTART='1')
+    restart('v99.0.1', 3, 3, delay=1850, PIERO_FIXTURE_BAD_RESTART='1')
     assert record() == (3, b'v99.0.0'), record()
     assert status() == b'\4', status()
     forwarded = call('--forward')
@@ -216,6 +273,16 @@ def test(host, scratch):
     assert b'schema_version = 2\n' in migrated and b'value = retained\n' in migrated
     call('--fixture-legacy-config', str(config))
     assert config.read_bytes() == migrated
+
+    prepare('v99.0.18')
+    restart('v99.0.18', 0, 0, delay=1850)
+    assert record()[1] == b'v99.0.18' and status() == b'\2'
+    prepare('v99.0.19')
+    restart('v99.0.19', 3, 3, PIERO_FIXTURE_NO_READY='1')
+    assert record()[1] == b'v99.0.18' and status() == b'\4'
+    prepare('v99.0.20')
+    restart('v99.0.20', 3, 0, PIERO_FIXTURE_EXIT_WITHOUT_READY='1')
+    assert record()[1] == b'v99.0.18' and status() == b'\4'
 
 
 if __name__ == '__main__':

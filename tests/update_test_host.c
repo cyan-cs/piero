@@ -59,8 +59,10 @@ void wf_update_checkpoint_process(const wchar_t *name, HANDLE process)
 			HANDLE duplicate;
 			FILE *f = NULL;
 			if (DuplicateHandle(GetCurrentProcess(), process,
-			            target, &duplicate, SYNCHRONIZE, FALSE,
-			            0) &&
+			            target, &duplicate,
+			            SYNCHRONIZE |
+			                    PROCESS_QUERY_LIMITED_INFORMATION,
+			            FALSE, 0) &&
 			        !_wfopen_s(&f, path, L"wb")) {
 				fprintf(f, "%llu\n",
 				        (unsigned long long)(uintptr_t)
@@ -105,6 +107,26 @@ int wmain(int argc, wchar_t **argv)
 		}
 		puts("activated fixture");
 		marker(L"PIERO_FIXTURE_STARTED", GetCurrentProcessId());
+		HANDLE ready = wf_update_restart_event(argc, argv);
+		if (ready) {
+			wchar_t delay[16];
+			DWORD count = GetEnvironmentVariableW(
+			        L"PIERO_FIXTURE_RESTART_DELAY", delay,
+			        ARRAYSIZE(delay));
+			if (count && count < ARRAYSIZE(delay)) {
+				Sleep(wcstoul(
+				        delay, NULL, 10)); /* injected delay */
+			}
+			if (GetEnvironmentVariableW(
+			            L"PIERO_FIXTURE_NO_READY", NULL, 0)) {
+				Sleep(INFINITE); /* the updater must stop this child */
+			}
+			if (GetEnvironmentVariableW(
+			            L"PIERO_FIXTURE_EXIT_WITHOUT_READY", NULL,
+			            0)) {
+				return 0;
+			}
+		}
 		wchar_t config[1024];
 		DWORD length = GetEnvironmentVariableW(
 		        L"PIERO_FIXTURE_MIGRATE", config, 1024);
@@ -120,10 +142,17 @@ int wmain(int argc, wchar_t **argv)
 			fclose(f);
 			return 3;
 		}
-		return GetEnvironmentVariableW(
-		               L"PIERO_FIXTURE_BAD_RESTART", NULL, 0)
-		        ? 3
-		        : 0;
+		if (GetEnvironmentVariableW(
+		            L"PIERO_FIXTURE_BAD_RESTART", NULL, 0)) {
+			return 3;
+		}
+		if (ready) {
+			marker(L"PIERO_FIXTURE_READY", GetCurrentProcessId());
+			bool signalled = SetEvent(ready) != 0;
+			CloseHandle(ready);
+			return signalled ? 0 : 4;
+		}
+		return 0;
 	}
 	int rc;
 	if (argc == 3 && !wcscmp(argv[1], L"--fixture-legacy-config")) {
