@@ -69,8 +69,9 @@ typedef struct
 /* One line of a page's details. */
 typedef struct
 {
-	char label[72];
-	char value[72];
+	char label[160];
+	char value[160];
+	bool toggle, enabled, restart;
 	bool header; /* a title, not a row the cursor stops on */
 	bool dim;
 	bool cycle;  /* Enter changes it: shown as < value > under the cursor */

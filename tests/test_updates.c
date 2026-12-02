@@ -53,6 +53,18 @@ static void key(WfApp *app, WfKey keycode)
 	WfEvent e = {WF_EV_KEY, 0, keycode, 0};
 	app->mode->on_event(app, &e);
 }
+static size_t find_row(const WfApp *app, WfMsg label)
+{
+	size_t count = WF_SETPAGE_UPDATES.count(app);
+	for (size_t i = 0; i < count; i++) {
+		WfSetRow row;
+		WF_SETPAGE_UPDATES.row(app, i, &row);
+		if (!strcmp(row.label, wf_msg(label))) {
+			return i;
+		}
+	}
+	return count;
+}
 static void ui(void)
 {
 	static WfApp app;
@@ -101,17 +113,28 @@ static void ui(void)
 	CHECK(config.update_checks && config.update_consent);
 	app.update_download = download;
 	app.update_cancel = cancel_download;
-	app.settings.item = 6;
 	app.update_result.state = WF_UPDATE_AVAILABLE;
+	app.settings.item = find_row(&app, MSG_UPDATE_DOWNLOAD_INSTALLER);
+	CHECK(app.settings.item == WF_SETPAGE_UPDATES.count(&app));
+	CHECK(find_row(&app, MSG_UPDATE_CANCEL) ==
+	        WF_SETPAGE_UPDATES.count(&app));
 	WF_SETPAGE_UPDATES.event(&app, &enter);
 	CHECK(downloads == 0);
 	app.update_result.state = WF_UPDATE_SIGNED_MANIFEST;
+	app.settings.item = find_row(&app, MSG_UPDATE_DOWNLOAD_INSTALLER);
 	WF_SETPAGE_UPDATES.event(&app, &enter);
 	CHECK(downloads == 1 &&
 	        app.update_result.state == WF_UPDATE_DOWNLOADING);
-	app.settings.item = 7;
+	CHECK(app.settings.item == find_row(&app, MSG_UPDATE_CANCEL));
+	CHECK(find_row(&app, MSG_UPDATE_DOWNLOAD_INSTALLER) ==
+	        WF_SETPAGE_UPDATES.count(&app));
 	WF_SETPAGE_UPDATES.event(&app, &enter);
 	CHECK(cancels == 1);
+	WfUpdateResult result = {.state = WF_UPDATE_CANCELLED};
+	wf_app_update_complete(&app, &result);
+	CHECK(app.settings.item == find_row(&app, MSG_UPDATE_RESULT));
+	CHECK(find_row(&app, MSG_UPDATE_CANCEL) ==
+	        WF_SETPAGE_UPDATES.count(&app));
 	for (int lang = 0; lang < 2; lang++) {
 		wf_i18n_set_language(lang ? WF_UILANG_JA : WF_UILANG_EN);
 		wf_app_update_consent_begin(&app);

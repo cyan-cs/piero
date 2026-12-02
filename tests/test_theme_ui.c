@@ -1604,6 +1604,45 @@ static void reload_applies_services_and_names_stay_utf8(void)
 	rig_close(&r);
 }
 
+static void setting_status_uses_its_own_colour_and_space(void)
+{
+	static Rig r;
+	rig_open(&r, true);
+	wf_app_settings_begin(&r.app);
+	r.app.settings.focus = WF_FOCUS_DETAILS;
+	r.app.settings.category = WF_CAT_GENERAL;
+	r.app.cols = 60;
+	r.app.rows = 24;
+	WfFrame *f = wf_frame_new(60, 24, &WF_STYLE_BASE);
+	CHECK(f != NULL);
+	if (f) {
+		r.app.settings.draft.session_persist = 1;
+		r.app.mode->draw(&r.app, f);
+		const WfCell *cells = f->cells + 3 * f->cols;
+		CHECK(!strcmp(cells[57].utf8, "o") &&
+		        cells[57].fg_rgb == 0x59d879);
+		CHECK(cells[56].fg_rgb != cells[57].fg_rgb);
+		r.app.settings.draft.session_persist = 0;
+		r.app.mode->draw(&r.app, f);
+		CHECK(!strcmp(cells[56].utf8, "o") &&
+		        cells[56].fg_rgb == 0xffffff);
+		wf_frame_free(f);
+	}
+	r.app.settings.category = WF_CAT_PREVIEW;
+	const char *note = wf_msg(MSG_SETTINGS_NEXT_START);
+	CHECK(!screen_has(&r.app, 80, 24, note));
+	r.app.settings.draft.images = !r.app.settings.draft.images;
+	CHECK(screen_has(&r.app, 80, 24, note));
+	r.app.settings.draft.images = !r.app.settings.draft.images;
+	CHECK(!screen_has(&r.app, 80, 24, note));
+	wf_i18n_set_language(WF_UILANG_JA);
+	r.app.settings.category = WF_CAT_GENERAL;
+	CHECK(screen_has(&r.app, 60, 24, wf_msg(MSG_SETTINGS_ITEM_SESSION)));
+	CHECK(!screen_has(&r.app, 60, 24, "--continue"));
+	wf_i18n_set_language(WF_UILANG_EN);
+	rig_close(&r);
+}
+
 int main(int argc, char **argv)
 {
 	static void (*const tests[])(void) = {
@@ -1636,7 +1675,8 @@ int main(int argc, char **argv)
 	        a_preset_is_duplicated_before_it_is_edited,
 	        cancelling_theme_edits_puts_everything_back,
 	        a_custom_theme_is_deleted_after_asking,
-	        licenses_and_about_show_real_texts, settings_draw_at_any_size};
+	        licenses_and_about_show_real_texts, settings_draw_at_any_size,
+	        setting_status_uses_its_own_colour_and_space};
 	size_t i, n = WF_ARRAY_LEN(tests);
 
 	setvbuf(stdout, NULL, _IONBF, 0); /* a crash must not eat the report */

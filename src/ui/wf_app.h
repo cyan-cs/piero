@@ -749,6 +749,7 @@ struct WfApp
 	WfCopyPort copy;
 	WfConfig *config; /* the live settings, owned by the program */
 	WfSettingsPort settings_port;
+	int startup_preview_settings[4];
 	void *update_context;
 	WfStatus (*update_request)(void *context, bool manual);
 	WfStatus (*update_download)(void *context, WfUpdateOperation operation);

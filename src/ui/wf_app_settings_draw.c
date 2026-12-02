@@ -144,7 +144,6 @@ static void draw_rows(const WfApp *app, WfFrame *f, int x, int w)
 		        WF_FOCUS_DETAILS == app->settings.focus;
 		const WfStyle *st;
 		int y = 2 + (int)(i - app->settings.top);
-		char value[96];
 
 		pg->row(app, i, &r);
 		st = on ? &th->selection
@@ -155,14 +154,50 @@ static void draw_rows(const WfApp *app, WfFrame *f, int x, int w)
 		if (on) {
 			wf_app_put_str(f, x, y, ">", st, 1);
 		}
-		wf_app_put_fit(f, x + 1, y, r.label, st,
-		        r.header ? w - 1 : label_w - 1);
 		if (r.header) {
+			wf_app_put_fit(f, x + 1, y, r.label, st, w - 1);
 			continue;
 		}
-		snprintf(value, sizeof value, "%s", r.value);
-		wf_app_put_fit(f, x + label_w, y, value, st,
-		        w - label_w - (r.swatch ? 6 : 0));
+		char suffix[80] = "";
+		if (r.restart) {
+			snprintf(suffix, sizeof suffix, " (%s)",
+			        wf_msg(MSG_SETTINGS_NEXT_START));
+		}
+		int value_w = wf_utf8_cells(r.value, strlen(r.value));
+		int suffix_w = wf_utf8_cells(suffix, strlen(suffix));
+		int end = w - 1 - (r.swatch ? 6 : 0);
+		int value_x = end - value_w - suffix_w;
+		if (suffix_w &&
+		        value_x < 2 + wf_utf8_cells(r.label, strlen(r.label))) {
+			value_x += suffix_w;
+			suffix_w = 0;
+		}
+		if (value_x < 2) {
+			value_x = label_w;
+		}
+		wf_app_put_fit(f, x + 1, y, r.label, st,
+		        value_w ? value_x - 2 : w - 1);
+		WfStyle value_style = *st;
+		if (r.toggle) {
+			value_style.fg_rgb = r.enabled ? 0x59d879u : 0xffffffu;
+			value_style.attributes &= (uint16_t)~WF_ATTR_DIM;
+			if (wf_color_contrast(value_style.fg_rgb,
+			            value_style.bg_rgb) < 4.5) {
+				if (r.enabled &&
+				        wf_color_contrast(0x007524u,
+				                value_style.bg_rgb) >= 4.5) {
+					value_style.fg_rgb = 0x007524u;
+				} else {
+					value_style.bg_rgb = 0x252525u;
+				}
+			}
+		}
+		wf_app_put_fit(f, x + value_x, y, r.value, &value_style,
+		        end - value_x - suffix_w);
+		if (suffix_w) {
+			wf_app_put_fit(f, x + value_x + value_w, y, suffix, st,
+			        suffix_w);
+		}
 		if (r.swatch && w > label_w + 12) {
 			WfStyle sample = {0, r.rgb, 0};
 
@@ -282,6 +317,20 @@ void wf_set_draw(const WfApp *app, WfFrame *f)
 	draw_columns(app, f);
 	if (pg && WF_FOCUS_DETAILS == app->settings.focus) {
 		const char *help = pg->help(app);
+		WfSetRow row;
+		pg->row(app, app->settings.item, &row);
+		if (row.restart) {
+			int x[3], w[3];
+			wf_set_layout(app, f->cols, x, w);
+			const char *note = wf_msg(MSG_SETTINGS_NEXT_START);
+			if (w[2] < 6 + wf_utf8_cells(note, strlen(note)) +
+			                wf_utf8_cells(
+			                        row.label, strlen(row.label)) +
+			                wf_utf8_cells(
+			                        row.value, strlen(row.value))) {
+				help = note;
+			}
+		}
 
 		if (help && help[0]) {
 			wf_app_put_fit(

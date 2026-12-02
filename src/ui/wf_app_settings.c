@@ -263,6 +263,14 @@ void wf_app_set_settings(WfApp *app, WfConfig *config, WfSettingsPort port)
 {
 	app->config = config;
 	app->settings_port = port;
+	size_t n = 0;
+	for (size_t i = 0; config && i < ITEM_COUNT; i++) {
+		if (items[i].when != WF_MSG_COUNT &&
+		        n < WF_ARRAY_LEN(app->startup_preview_settings)) {
+			app->startup_preview_settings[n++] =
+			        wf_set_get_int(config, &items[i]);
+		}
+	}
 }
 
 void wf_app_set_version(WfApp *app, const char *version)
@@ -450,6 +458,8 @@ static void items_row(const WfApp *app, size_t i, WfSetRow *out)
 	out->dim = K_INFO == it->kind;
 	switch (it->kind) {
 	case K_BOOL:
+		out->toggle = true;
+		out->enabled = v != 0;
 		snprintf(out->value, sizeof out->value, "%s",
 		        wf_msg(v ? MSG_COMMON_ON : MSG_COMMON_OFF));
 		break;
@@ -467,11 +477,14 @@ static void items_row(const WfApp *app, size_t i, WfSetRow *out)
 		snprintf(out->value, sizeof out->value, "%s",
 		        wf_msg(MSG_SET_EDITOR_KEYS_PROFILE));
 	}
-	if (WF_MSG_COUNT != it->when) {
-		size_t used = strlen(out->value);
-
-		snprintf(out->value + used, sizeof out->value - used, "   (%s)",
-		        wf_msg(it->when));
+	if (it->when != WF_MSG_COUNT && app->config) {
+		size_t n = 0;
+		for (const Item *p = items; p < it; p++) {
+			n += p->when != WF_MSG_COUNT;
+		}
+		out->restart =
+		        n < WF_ARRAY_LEN(app->startup_preview_settings) &&
+		        v != app->startup_preview_settings[n];
 	}
 }
 
@@ -645,16 +658,38 @@ void wf_set_layout(const WfApp *app, int cols, int x[3], int w[3])
 	int focus = app->settings.focus;
 	int sec = names_w(wf_set_section_names, WF_SEC_COUNT, 10, 20);
 	int cat = names_w(wf_set_category_names, WF_CAT_COUNT, 14, 28);
+	int details = DETAILS_MIN;
+	const WfSetPage *page = wf_set_page_of(app);
+	if (page == &ITEMS_PAGE || page == &WF_SETPAGE_UPDATES) {
+		size_t n = page->count(app);
+		for (size_t i = 0; i < n; i++) {
+			WfSetRow row;
+			page->row(app, i, &row);
+			int width = 4 +
+			        wf_utf8_cells(row.label, strlen(row.label)) +
+			        wf_utf8_cells(row.value, strlen(row.value));
+			if (row.restart) {
+				const char *note =
+				        wf_msg(MSG_SETTINGS_NEXT_START);
+				width += 3 + wf_utf8_cells(note, strlen(note));
+			}
+			if (width > details) {
+				details = width;
+			}
+		}
+	}
 
 	w[0] = w[1] = w[2] = 0;
 	x[0] = x[1] = x[2] = 0;
-	if (cols >= sec + cat + 2 + DETAILS_MIN) {
+	if (cols >= sec + cat + 2 + details) {
 		w[0] = sec;
 		x[1] = x[0] + w[0] + 1;
 		w[1] = cat;
 		x[2] = x[1] + w[1] + 1;
 		w[2] = cols - x[2];
-	} else if (cols >= cat + 1 + DETAILS_MIN - 8) {
+	} else if (cols >= cat + 1 + details ||
+	        (focus != WF_FOCUS_DETAILS &&
+	                cols >= cat + 1 + DETAILS_MIN - 8)) {
 		if (WF_FOCUS_SECTION == focus) {
 			w[0] = sec;
 			x[1] = x[0] + w[0] + 1;

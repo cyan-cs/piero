@@ -12,7 +12,7 @@ string(REPLACE "\"" "\\\"" WF_PROJECT_LICENSE_C "${WF_PROJECT_LICENSE_C}")
 string(REPLACE "\r" "\\r" WF_PROJECT_LICENSE_C "${WF_PROJECT_LICENSE_C}")
 string(REPLACE "\n" "\\n\"\n\"" WF_PROJECT_LICENSE_C "${WF_PROJECT_LICENSE_C}")
 set(WF_PROJECT_URL "https://github.com/cyan-cs/piero")
-set(PIERO_VERSION "1.1.0-rc.1" CACHE STRING "piero version (SemVer)")
+set(PIERO_VERSION "1.1.0" CACHE STRING "piero version (SemVer)")
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${PROJECT_SOURCE_DIR}/tools/build_version.py")

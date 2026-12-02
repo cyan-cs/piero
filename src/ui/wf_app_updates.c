@@ -10,64 +10,116 @@ static const WfMsg states[] = {MSG_UPDATE_IDLE, MSG_UPDATE_CHECKING,
         MSG_UPDATE_THROTTLED, MSG_UPDATE_SIGNED_MANIFEST,
         MSG_UPDATE_DOWNLOADING, MSG_UPDATE_DOWNLOADED,
         MSG_UPDATE_DOWNLOAD_FAILED, MSG_UPDATE_CANCELLED};
+static size_t visible_rows(const WfApp *app, WfMsg rows[13])
+{
+	size_t n = 0;
+	WfUpdateState state = app->update_result.state;
+	rows[n++] = MSG_UPDATE_AUTO;
+	if (app->update_request && state != WF_UPDATE_CHECKING &&
+	        state != WF_UPDATE_DOWNLOADING) {
+		rows[n++] = MSG_UPDATE_MANUAL;
+	}
+	rows[n++] = MSG_UPDATE_VERSION;
+	rows[n++] = MSG_UPDATE_RESULT;
+	if (app->update_result.latest[0]) {
+		rows[n++] = MSG_UPDATE_LATEST;
+	}
+	if (app->update_apply) {
+		rows[n++] = MSG_UPDATE_AUTO_DOWNLOAD;
+	}
+	if (app->update_download && state == WF_UPDATE_SIGNED_MANIFEST) {
+		rows[n++] = MSG_UPDATE_DOWNLOAD_PORTABLE;
+		rows[n++] = MSG_UPDATE_DOWNLOAD_INSTALLER;
+	}
+	if (app->update_cancel && state == WF_UPDATE_DOWNLOADING) {
+		rows[n++] = MSG_UPDATE_CANCEL;
+	}
+	if (app->update_apply && state == WF_UPDATE_DOWNLOADED) {
+		rows[n++] = MSG_UPDATE_APPLY_NOW;
+		rows[n++] = MSG_UPDATE_APPLY_EXIT;
+	}
+	if (app->update_apply && app->update_pending) {
+		rows[n++] = MSG_UPDATE_DEFER;
+	}
+	if (app->update_apply_status) {
+		rows[n++] = MSG_UPDATE_LAST_APPLY;
+	}
+	return n;
+}
+static WfMsg selected_row(const WfApp *app, size_t i)
+{
+	WfMsg rows[13];
+	return i < visible_rows(app, rows) ? rows[i] : WF_MSG_COUNT;
+}
 static size_t count(const WfApp *app)
 {
-	return app->update_apply ? 13u : app->update_download ? 8u : 4u;
+	WfMsg rows[13];
+	return visible_rows(app, rows);
 }
 static void row(const WfApp *app, size_t i, WfSetRow *out)
 {
-	static const WfMsg labels[] = {MSG_UPDATE_AUTO, MSG_UPDATE_MANUAL,
-	        MSG_UPDATE_VERSION, MSG_UPDATE_RESULT, MSG_UPDATE_LATEST,
-	        MSG_UPDATE_DOWNLOAD_PORTABLE, MSG_UPDATE_DOWNLOAD_INSTALLER,
-	        MSG_UPDATE_CANCEL, MSG_UPDATE_APPLY_NOW, MSG_UPDATE_APPLY_EXIT,
-	        MSG_UPDATE_DEFER, MSG_UPDATE_AUTO_DOWNLOAD,
-	        MSG_UPDATE_LAST_APPLY};
+	WfMsg id = selected_row(app, i);
 	memset(out, 0, sizeof *out);
-	if (i >= count(app)) {
+	if (id == WF_MSG_COUNT) {
 		return;
 	}
-	snprintf(out->label, sizeof out->label, "%s", wf_msg(labels[i]));
+	snprintf(out->label, sizeof out->label, "%s", wf_msg(id));
 	const char *value = "";
-	if (i == 0) {
-		value = wf_msg(app->settings.draft.update_checks
-		                ? MSG_UPDATE_ON
-		                : MSG_UPDATE_OFF);
-		out->cycle = true;
-	}
-	if (i == 2) {
+	switch (id) {
+	case MSG_UPDATE_AUTO:
+	case MSG_UPDATE_AUTO_DOWNLOAD:
+		out->cycle = out->toggle = true;
+		out->enabled = id == MSG_UPDATE_AUTO
+		        ? app->settings.draft.update_checks != 0
+		        : app->settings.draft.update_auto_download != 0;
+		value = wf_msg(out->enabled ? MSG_COMMON_ON : MSG_COMMON_OFF);
+		break;
+	case MSG_UPDATE_VERSION:
 		value = app->version ? app->version : "?";
-	}
-	if (i == 3) {
+		break;
+	case MSG_UPDATE_RESULT: {
 		unsigned state = (unsigned)app->update_result.state;
 		value = wf_msg(states[state < sizeof states / sizeof states[0]
 		                ? state
 		                : WF_UPDATE_UNAVAILABLE]);
-		if (app->update_result.state == WF_UPDATE_AVAILABLE &&
-		        !app->update_download) {
-			value = app->update_result.latest;
-		}
-		if (app->update_result.state == WF_UPDATE_DOWNLOADING) {
+		if (state == WF_UPDATE_DOWNLOADING) {
 			snprintf(out->value, sizeof out->value, "%s %u%%",
 			        value, app->update_progress);
 			return;
 		}
+		break;
 	}
-	if (i == 4 && app->update_result.latest[0]) {
-		value = app->update_result.latest;
-	}
-	if (i == 9 && app->update_pending) {
-		value = wf_msg(MSG_UPDATE_SCHEDULED);
-	}
-	if (i == 11) {
-		value = wf_msg(app->settings.draft.update_auto_download
-		                ? MSG_UPDATE_ON
-		                : MSG_UPDATE_OFF);
-		out->cycle = true;
-	}
-	if (i == 12 && app->update_apply_status) {
+	case MSG_UPDATE_LATEST: value = app->update_result.latest; break;
+	case MSG_UPDATE_APPLY_EXIT:
+		if (app->update_pending) {
+			value = wf_msg(MSG_UPDATE_SCHEDULED);
+		}
+		break;
+	case MSG_UPDATE_LAST_APPLY:
 		value = wf_msg(app->update_apply_status);
+		break;
+	default: break;
 	}
 	snprintf(out->value, sizeof out->value, "%s", value);
+}
+static void retain_selection(WfApp *app, WfMsg selected)
+{
+	WfMsg rows[13];
+	size_t n = visible_rows(app, rows);
+	size_t fallback = 0;
+	for (size_t i = 0; i < n; i++) {
+		if (rows[i] == selected) {
+			app->settings.item = i;
+			wf_set_scroll_fit(app);
+			return;
+		}
+		if (rows[i] == MSG_UPDATE_RESULT ||
+		        rows[i] == MSG_UPDATE_CANCEL) {
+			fallback = i;
+		}
+	}
+	app->settings.item = fallback;
+	wf_set_scroll_fit(app);
 }
 static WfAction event(WfApp *app, const WfEvent *ev)
 {
@@ -75,48 +127,57 @@ static WfAction event(WfApp *app, const WfEvent *ev)
 	            (ev->type == WF_EV_CHAR && ev->ch == ' '))) {
 		return WF_ACT_NONE;
 	}
-	if (app->settings.item == 0) {
+	WfMsg id = selected_row(app, app->settings.item);
+	switch (id) {
+	case MSG_UPDATE_AUTO:
 		app->settings.draft.update_checks =
 		        !app->settings.draft.update_checks;
 		app->settings.draft.update_consent = 1;
-	} else if (app->settings.item == 1 && app->update_request) {
+		break;
+	case MSG_UPDATE_MANUAL:
 		if (app->update_request(app->update_context, true) == WF_OK) {
 			app->update_result.state = WF_UPDATE_CHECKING;
 		}
-	} else if ((app->settings.item == 5 || app->settings.item == 6) &&
-	        app->update_download &&
-	        app->update_result.state == WF_UPDATE_SIGNED_MANIFEST) {
-		WfUpdateOperation op = app->settings.item == 5
+		break;
+	case MSG_UPDATE_DOWNLOAD_PORTABLE:
+	case MSG_UPDATE_DOWNLOAD_INSTALLER: {
+		WfUpdateOperation op = id == MSG_UPDATE_DOWNLOAD_PORTABLE
 		        ? WF_UPDATE_DOWNLOAD_PORTABLE
 		        : WF_UPDATE_DOWNLOAD_INSTALLER;
 		if (app->update_download(app->update_context, op) == WF_OK) {
 			app->update_progress = 0;
 			app->update_result.state = WF_UPDATE_DOWNLOADING;
 		}
-	} else if (app->settings.item == 7 && app->update_cancel &&
-	        app->update_result.state == WF_UPDATE_DOWNLOADING) {
-		app->update_cancel(app->update_context);
-	} else if (app->update_apply && app->settings.item >= 8 &&
-	        app->settings.item <= 10) {
-		int action = app->settings.item == 10
-		        ? 0
-		        : (int)app->settings.item - 7;
-		if (!app->update_apply(app->update_context, action)) {
+		break;
+	}
+	case MSG_UPDATE_CANCEL: app->update_cancel(app->update_context); break;
+	case MSG_UPDATE_APPLY_NOW:
+	case MSG_UPDATE_APPLY_EXIT:
+	case MSG_UPDATE_DEFER:
+		if (!app->update_apply(app->update_context,
+		            id == MSG_UPDATE_DEFER               ? 0
+		                    : id == MSG_UPDATE_APPLY_NOW ? 1
+		                                                 : 2)) {
 			wf_app_set_msg(app, wf_msg(MSG_UPDATE_APPLY_BLOCKED));
 		}
-	} else if (app->update_apply && app->settings.item == 11) {
+		break;
+	case MSG_UPDATE_AUTO_DOWNLOAD:
 		app->settings.draft.update_auto_download =
 		        !app->settings.draft.update_auto_download;
+		break;
+	default: return WF_ACT_NONE;
 	}
+	retain_selection(app, id);
 	return WF_ACT_REDRAW;
 }
+
 static const char *help(const WfApp *app)
 {
 	return app->update_result.state == WF_UPDATE_AVAILABLE ||
 	                app->update_result.state == WF_UPDATE_SIGNED_MANIFEST ||
 	                app->update_result.state == WF_UPDATE_DOWNLOADED
 	        ? WF_UPDATE_RELEASES
-	        : wf_msg(MSG_UPDATE_MANUAL_ONLY);
+	        : NULL;
 }
 static WfMsg hint(const WfApp *app)
 {
@@ -133,7 +194,14 @@ void wf_app_update_consent_begin(WfApp *app)
 }
 void wf_app_update_complete(WfApp *app, const WfUpdateResult *result)
 {
+	const bool showing = app->mode == &WF_MODE_SETTINGS &&
+	        wf_set_page_of(app) == &WF_SETPAGE_UPDATES;
+	WfMsg selected =
+	        showing ? selected_row(app, app->settings.item) : WF_MSG_COUNT;
 	app->update_result = *result;
+	if (showing) {
+		retain_selection(app, selected);
+	}
 	if (result->state == WF_UPDATE_AVAILABLE ||
 	        result->state == WF_UPDATE_SIGNED_MANIFEST) {
 		wf_app_set_msg(app, wf_msg(MSG_UPDATE_AVAILABLE));
