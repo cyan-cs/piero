@@ -528,11 +528,13 @@ static void pty_resize(Pty *p, int cols, int rows)
 	ResizePseudoConsole(p->pc, sz);
 }
 
-static void pty_snapshot(Pty *p, char *out, size_t cap)
+static size_t pty_snapshot(Pty *p, char *out, size_t cap)
 {
 	EnterCriticalSection(&p->lock);
 	screen_text(&p->scr, out, cap);
+	size_t bytes = p->raw_n;
 	LeaveCriticalSection(&p->lock);
+	return bytes;
 }
 
 /* The first cell showing `cp`, in reading order. */
@@ -877,6 +879,7 @@ static int product_wait_screen(Pty *p,
         bool (*matches)(const char *, const void *),
         const void *context,
         size_t min_bytes,
+        size_t *last_bytes,
         DWORD ms)
 {
 	ULONGLONG deadline = GetTickCount64() + ms;
@@ -896,6 +899,9 @@ static int product_wait_screen(Pty *p,
 		complete = !p->scr.state && !p->scr.u8need;
 		failed = p->capture_failed;
 		LeaveCriticalSection(&p->lock);
+		if (last_bytes) {
+			*last_bytes = bytes;
+		}
 		if (p->input_error || failed) {
 			reason = p->input_error ? "input_write" : "capture";
 			break;
@@ -934,7 +940,7 @@ static int product_wait_exact(
         Pty *p, const char *needle, char *screen, size_t cap, DWORD ms)
 {
 	return product_wait_screen(
-	        p, screen, cap, screen_contains, needle, 0, ms);
+	        p, screen, cap, screen_contains, needle, 0, NULL, ms);
 }
 
 static int product_wait_ms(

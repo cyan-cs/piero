@@ -22,6 +22,12 @@ CONPTY_CHECKS = frozenset({
     'dupes_list_is_shown',
     'dupes_lists_the_group_and_nothing_else',
     'dupes_the_last_copy_cannot_be_marked',
+    'ntfsfacts_changes_no_file',
+    'ntfsfacts_list_is_shown',
+    'ntfsfacts_new_complete_frame',
+    'ntfsfacts_second_name_counted',
+    'ntfsfacts_stream_name_and_size',
+    'ntfsfacts_volume_is_named',
     'search_cancel_changes_nothing',
     'search_copy_of_several_folders_is_refused',
     'search_delete_asks_once_for_every_folder',
@@ -34,6 +40,15 @@ CONPTY_CHECKS = frozenset({
     'search_wrong_query_is_refused',
     'word_motion_typeahead_is_preserved',
 })
+
+NTFS_SCREEN_FIELDS = ('from_listing', 'fresh', 'accepted', 'info', 'name', 'target',
+                      'streams', 'stream', 'names', 'links', 'volume', 'ntfs',
+                      'volume_unknown', 'facts')
+NTFS_SCREEN = re.compile('NTFS screen ' + ' '.join(
+    field + '=([01])' for field in NTFS_SCREEN_FIELDS))
+NTFS_VOLUME = re.compile(
+    r'NTFS volume probe=(ntfs|other|fixture_path_failed|open_failed|volume_failed) '
+    r'win32=([0-9]{1,10}) root=(ok|failed|skipped) root_win32=([0-9]{1,10})')
 
 
 def conpty_diagnostics(case):
@@ -57,6 +72,16 @@ def conpty_diagnostics(case):
                                  r'(?:rep=[0-9]{1,6}|reason=prerequisite_failed)', line)
             if match and match[2] in CONPTY_CHECKS:
                 records.append(dict(status=match[1], check=match[2]))
+            if case.get('name') == 'ntfsfacts_e2e':
+                screen = NTFS_SCREEN.fullmatch(line)
+                volume = NTFS_VOLUME.fullmatch(line)
+                if screen:
+                    records.append(dict(kind='ntfs_screen', **dict(zip(
+                        NTFS_SCREEN_FIELDS, map(int, screen.groups())))))
+                if volume:
+                    records.append(dict(kind='ntfs_volume', probe=volume[1],
+                                        win32=int(volume[2]), root=volume[3],
+                                        root_win32=int(volume[4])))
         if len(records) == 32:
             break
     return records

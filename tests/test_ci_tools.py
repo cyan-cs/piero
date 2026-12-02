@@ -259,6 +259,27 @@ class ResultTests(unittest.TestCase):
                            '</system-out></testcase></testsuite>')
         self.assertEqual(len(long['tests'][0]['diagnostics']), 32)
 
+    def test_ntfs_failure_exports_only_field_statuses_and_win32_results(self):
+        screen = ('NTFS screen from_listing=1 fresh=1 accepted=0 info=1 name=1 '
+                  'target=1 streams=1 stream=1 names=1 links=1 volume=1 ntfs=0 '
+                  'volume_unknown=1 facts=0')
+        probe = 'NTFS volume probe=volume_failed win32=5 root=skipped root_win32=0'
+        result = self.report('<testsuite><testcase name="ntfsfacts_e2e"><failure/>'
+                             '<system-out>' + '\n'.join([
+                                 screen, probe, 'PRIVATE_PATH',
+                                 screen + ' PRIVATE_PATH',
+                                 probe.replace('volume_failed', 'PRIVATE_PATH'),
+                                 'FAIL check=ntfsfacts_volume_is_named rep=0',
+                             ]) + '</system-out></testcase></testsuite>')
+        diagnostics = result['tests'][0]['diagnostics']
+        self.assertEqual(len(diagnostics), 3)
+        self.assertEqual(diagnostics[0]['volume_unknown'], 1)
+        self.assertEqual(diagnostics[0]['stream'], 1)
+        self.assertEqual(diagnostics[1], dict(kind='ntfs_volume', probe='volume_failed',
+                                             win32=5, root='skipped', root_win32=0))
+        self.assertEqual(diagnostics[2]['check'], 'ntfsfacts_volume_is_named')
+        self.assertNotIn('PRIVATE_PATH', json.dumps(result))
+
     def test_copy_timeout_exports_only_allowlisted_case_and_child_boundaries(self):
         monitor = ('COPYMONITOR role=control elapsed_ms=15070 timeout_ms=15000 '
                    'state=3 win32=1460 exit_known=1 exit=1223')

@@ -83,6 +83,14 @@ static void delayed_frames(ULONGLONG now)
 
 int main(void)
 {
+	const char wrapped_ntfs[] =
+	        "\r\n   INFO  \r\n\r\n"
+	        "    Name:a.txt\r\n"
+	        " Names: \t 2 (this one and\r\n"
+	        "  1 other hard links)\r\n"
+	        "  Volume: Z:\\browse\\\r\n  NTFS\tserial 0000-0000\r\n"
+	        " Streams:\r\n  alpha\t5  bytes\r\n"
+	        " Stored: ordinary\r\n";
 	const char info[] = " INFO\n Name:      a.txt\n";
 	CHECK(!ntfs_screen_complete(info, NULL));
 	CHECK(!ntfs_screen_complete(
@@ -97,6 +105,19 @@ int main(void)
 	        " Names:     2 (this one and 1 other hard links)\n"
 	        " Volume:    Z:\\browse\\  NTFS  serial 0000-0000\n",
 	        NULL));
+	CHECK(ntfs_screen_complete(wrapped_ntfs, NULL));
+	CHECK(!ntfs_screen_complete(
+	        "INFO\nName: b.txt\n"
+	        "Streams: alpha 5 bytes\n"
+	        "Names: 2 (this one and 1 other hard links)\n"
+	        "Volume: NTFS serial 0000-0000\n",
+	        NULL));
+	CHECK(!ntfs_volume_shown("Z:\\ NTFS folder\\ ReFS serial 0000-0000"));
+	CHECK(!ntfs_volume_shown("unknown NTFS"));
+	NtfsScreen unavailable = ntfs_screen("INFO\nName:a.txt\n"
+	                                     "Volume: unknown\n");
+	CHECK(unavailable.info && unavailable.target && unavailable.volume &&
+	        unavailable.volume_unknown && !unavailable.ntfs);
 	CHECK(e2e_profile_ms(false, false) == 15000);
 	CHECK(e2e_profile_ms(true, false) == 30000);
 	CHECK(e2e_profile_ms(false, true) == 60000);
@@ -161,6 +182,21 @@ int main(void)
 	advance_output = NULL;
 	child_exit_at = tick + 60;
 	CHECK(!product_wait_exact(&p, "READY", text, sizeof text, 100));
+	child_exit_at = 0;
+	screen_resize(&p.scr, 160, 12);
+	screen_feed(
+	        &p.scr, (const uint8_t *)wrapped_ntfs, sizeof wrapped_ntfs - 1);
+	char ntfs_text[1024];
+	size_t observed;
+	size_t before = pty_snapshot(&p, ntfs_text, sizeof ntfs_text);
+	CHECK(ntfs_screen_complete(ntfs_text, NULL));
+	CHECK(!product_wait_screen(&p, ntfs_text, sizeof ntfs_text,
+	        ntfs_screen_complete, NULL, before + 1, &observed, 100));
+	CHECK(observed == before);
+	p.raw_n++;
+	CHECK(product_wait_screen(&p, ntfs_text, sizeof ntfs_text,
+	        ntfs_screen_complete, NULL, before + 1, &observed, 100));
+	CHECK(observed > before);
 	free(p.scr.cell);
 	DeleteCriticalSection(&p.lock);
 	return TEST_RESULT();
