@@ -92,32 +92,68 @@ int main(void)
 	        " Streams:\r\n  alpha\t5  bytes\r\n"
 	        " Stored: ordinary\r\n";
 	const char info[] = " INFO\n Name:      a.txt\n";
-	CHECK(!ntfs_screen_complete(info, NULL));
+	CHECK(!ntfs_screen_complete(info, "NTFS"));
 	CHECK(!ntfs_screen_complete(
 	        " INFO\n Name:      a.txt\n"
 	        " Streams:   alpha  5 bytes\n"
 	        " Names:     2 (this one and 1 other hard links)\n"
 	        " Volume:    unknown\n Other: NTFS \n",
-	        NULL));
+	        "NTFS"));
 	CHECK(ntfs_screen_complete(
 	        " INFO\n Name:      a.txt\n"
 	        " Streams:   alpha  5 bytes\n"
 	        " Names:     2 (this one and 1 other hard links)\n"
 	        " Volume:    Z:\\browse\\  NTFS  serial 0000-0000\n",
-	        NULL));
-	CHECK(ntfs_screen_complete(wrapped_ntfs, NULL));
+	        "NTFS"));
+	CHECK(ntfs_screen_complete(wrapped_ntfs, "NTFS"));
+	CHECK(!ntfs_screen_complete(wrapped_ntfs, "ReFS"));
+	CHECK(ntfs_screen_complete(
+	        "INFO\nName: a.txt\nStreams: alpha 5 bytes\n"
+	        "Names: 2 (this one and 1 other hard links)\n"
+	        "Volume: Z:\\ ReFS serial 0000-0000\n",
+	        "ReFS"));
 	CHECK(!ntfs_screen_complete(
 	        "INFO\nName: b.txt\n"
 	        "Streams: alpha 5 bytes\n"
 	        "Names: 2 (this one and 1 other hard links)\n"
 	        "Volume: NTFS serial 0000-0000\n",
-	        NULL));
-	CHECK(!ntfs_volume_shown("Z:\\ NTFS folder\\ ReFS serial 0000-0000"));
-	CHECK(!ntfs_volume_shown("unknown NTFS"));
+	        "NTFS"));
+	CHECK(!ntfs_volume_shown(
+	        "Z:\\ NTFS folder\\ ReFS serial 0000-0000", "NTFS"));
+	CHECK(!ntfs_volume_shown("unknown", "ReFS"));
+	CHECK(ntfs_volume_shown("exFAT serial 0000-0000", "exFAT"));
 	NtfsScreen unavailable = ntfs_screen("INFO\nName:a.txt\n"
-	                                     "Volume: unknown\n");
+	                                     "Volume: unknown\n",
+	        "NTFS");
 	CHECK(unavailable.info && unavailable.target && unavailable.volume &&
-	        unavailable.volume_unknown && !unavailable.ntfs);
+	        unavailable.volume_unknown && !unavailable.fs_match);
+	CHECK(lk_close_ready("File in use\n > helper PID 123\n"
+	                     "Request close: can be tried\n",
+	        "PID 123"));
+	const char different_holder[] =
+	        "File in use\n   helper PID 123\n"
+	        " > other PID 1234\nRequest close: can be tried\n";
+	LkSelection selection = lk_selection(different_holder, "PID 123");
+	CHECK(selection.target == 0 && selection.selected == 1);
+	CHECK(!lk_close_ready(different_holder, "PID 123"));
+	CHECK(!lk_close_ready("File in use\n > helper PID 123\n"
+	                      "Request close: can be tried\n"
+	                      "Still working on the last request.\n",
+	        "PID 123"));
+	const char lock_question[] =
+	        " Ask this program to close?\n helper PID 123\n"
+	        " It may ask about unsaved data, or refuse.\n [Y] Ask it to "
+	        "close\n";
+	CHECK(lk_close_armed(lock_question, "PID 123"));
+	CHECK(!lk_close_armed(lock_question, "PID 12"));
+	CHECK(lk_rename_listing(
+	        "Parent     Current    Preview\nheld.txt\n", NULL));
+	CHECK(!lk_rename_listing(
+	        "Current\nheld.txt\nAsk this program to close?\n", NULL));
+	CHECK(!lk_close_armed("Ask this program to close?\n helper PID 123\n"
+	                      "It may ask about unsaved data, or refuse.\n"
+	                      "[Esc] Cancel (input locked)\n",
+	        "PID 123"));
 	CHECK(e2e_profile_ms(false, false) == 15000);
 	CHECK(e2e_profile_ms(true, false) == 30000);
 	CHECK(e2e_profile_ms(false, true) == 60000);
@@ -189,13 +225,13 @@ int main(void)
 	char ntfs_text[1024];
 	size_t observed;
 	size_t before = pty_snapshot(&p, ntfs_text, sizeof ntfs_text);
-	CHECK(ntfs_screen_complete(ntfs_text, NULL));
+	CHECK(ntfs_screen_complete(ntfs_text, "NTFS"));
 	CHECK(!product_wait_screen(&p, ntfs_text, sizeof ntfs_text,
-	        ntfs_screen_complete, NULL, before + 1, &observed, 100));
+	        ntfs_screen_complete, "NTFS", before + 1, &observed, 100));
 	CHECK(observed == before);
 	p.raw_n++;
 	CHECK(product_wait_screen(&p, ntfs_text, sizeof ntfs_text,
-	        ntfs_screen_complete, NULL, before + 1, &observed, 100));
+	        ntfs_screen_complete, "NTFS", before + 1, &observed, 100));
 	CHECK(observed > before);
 	free(p.scr.cell);
 	DeleteCriticalSection(&p.lock);

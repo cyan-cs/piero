@@ -85,31 +85,32 @@ static bool ntfs_field(const char *screen, const char *label, char out[512])
 	return found;
 }
 
-static bool ntfs_volume_shown(const char *value)
+static bool ntfs_volume_shown(const char *value, const char *expected_fs)
 {
-	const char *last = value + strlen(value);
-	const char *end = last;
+	const char *end = NULL;
+	size_t fs_n = strlen(expected_fs);
 	for (const char *serial = value;
 	        (serial = strstr(serial, " serial")) != NULL; serial += 7) {
 		if (!serial[7] || serial[7] == ' ') {
 			end = serial;
 		}
 	}
-	if (end == last && end - value > 4 &&
-	        (end - value < 6 || end[-6] != '\\')) {
+	if (!end || !fs_n || (size_t)(end - value) < fs_n) {
 		return false;
 	}
-	return end - value >= 4 && !memcmp(end - 4, "NTFS", 4) &&
-	        (end - value == 4 || end[-5] == ' ');
+	const char *fs = end - fs_n;
+	return !memcmp(fs, expected_fs, fs_n) &&
+	        (fs == value ||
+	                (fs - value >= 2 && fs[-1] == ' ' && fs[-2] == '\\'));
 }
 
 typedef struct
 {
-	bool info, name, target, streams, stream, names, links, volume, ntfs,
-	        volume_unknown, facts;
+	bool info, name, target, streams, stream, names, links, volume,
+	        fs_match, volume_unknown, facts;
 } NtfsScreen;
 
-static NtfsScreen ntfs_screen(const char *screen)
+static NtfsScreen ntfs_screen(const char *screen, const char *expected_fs)
 {
 	char value[512];
 	NtfsScreen result = {0};
@@ -122,7 +123,8 @@ static NtfsScreen ntfs_screen(const char *screen)
 	result.links = result.names &&
 	        !strcmp(value, "2 (this one and 1 other hard links)");
 	result.volume = ntfs_field(screen, "Volume", value);
-	result.ntfs = result.volume && ntfs_volume_shown(value);
+	result.fs_match =
+	        result.volume && ntfs_volume_shown(value, expected_fs);
 	result.volume_unknown = result.volume && !strcmp(value, "unknown");
 	result.facts = ntfs_field(screen, "Facts", value);
 	return result;
@@ -130,54 +132,47 @@ static NtfsScreen ntfs_screen(const char *screen)
 
 static bool ntfs_screen_complete(const char *screen, const void *context)
 {
-	(void)context;
-	NtfsScreen result = ntfs_screen(screen);
+	NtfsScreen result = ntfs_screen(screen, context);
 	return result.info && result.target && result.stream && result.links &&
-	        result.ntfs;
+	        result.fs_match;
 }
 
-/* Run the same two volume queries on the owned fixture for diagnostics only. */
-static void ntfs_probe_volume(Gate *g)
+/* Query the fixture's mount root independently of the product's file handle. */
+static bool ntfs_probe_volume(Gate *g, char expected_fs[WF_NF_FS_NAME * 4])
 {
-	wchar_t path[1100], fs[WF_NF_FS_NAME], root[MAX_PATH + 1];
-	DWORD error = 0, root_error = 0, serial = 0, flags = 0;
-	const char *probe = "fixture_path_failed", *root_result = "skipped";
-	if (gate_path(g, L"browse\\a.txt", path)) {
-		HANDLE file = CreateFileW(path, FILE_READ_ATTRIBUTES,
-		        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-		        NULL, OPEN_EXISTING,
-		        FILE_FLAG_BACKUP_SEMANTICS |
-		                FILE_FLAG_OPEN_REPARSE_POINT,
-		        NULL);
-		if (file == INVALID_HANDLE_VALUE) {
-			error = GetLastError();
-			probe = "open_failed";
-		} else {
-			if (GetVolumeInformationByHandleW(file, NULL, 0,
-			            &serial, NULL, &flags, fs, ARRAYSIZE(fs))) {
-				probe = !_wcsicmp(fs, L"NTFS") ? "ntfs"
-				                               : "other";
-				if (GetVolumePathNameW(path, root, MAX_PATH)) {
-					root_result = "ok";
-				} else {
-					root_error = GetLastError();
-					root_result = "failed";
-				}
-			} else {
-				error = GetLastError();
-				probe = "volume_failed";
-			}
-			CloseHandle(file);
-		}
+	wchar_t fs[WF_NF_FS_NAME], root[MAX_PATH + 1];
+	DWORD error = 0, root_error = 0, flags = 0;
+	const char *probe = "volume_failed", *root_result = "ok";
+	/* The DOS alias names a subdirectory, not the actual volume root. */
+	if (!GetVolumePathNameW(g->area, root, ARRAYSIZE(root))) {
+		root_error = GetLastError();
+		probe = "root_failed";
+		root_result = "failed";
+	} else if (!GetVolumeInformationW(root, NULL, 0, NULL, NULL, &flags, fs,
+	                   ARRAYSIZE(fs)) ||
+	        !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, fs, -1,
+	                expected_fs, WF_NF_FS_NAME * 4, NULL, NULL)) {
+		error = GetLastError();
+	} else {
+		probe = !_wcsicmp(fs, L"NTFS")    ? "ntfs"
+		        : !_wcsicmp(fs, L"ReFS")  ? "refs"
+		        : !_wcsicmp(fs, L"exFAT") ? "exfat"
+		        : !_wcsicmp(fs, L"FAT32") ? "fat32"
+		                                  : "other";
 	}
 	printf("NTFS volume probe=%s win32=%lu root=%s root_win32=%lu\n", probe,
 	        error, root_result, root_error);
+	/* Named streams and hard links are also supported on current ReFS. */
+	return !error && !root_error && expected_fs[0] &&
+	        (flags & FILE_NAMED_STREAMS) &&
+	        (flags & FILE_SUPPORTS_HARD_LINKS);
 }
 
 static int scn_ntfsfacts(Ev *e)
 {
 	Gate *g = calloc(1, sizeof *g);
 	char *before = NULL, *after = NULL;
+	char expected_fs[WF_NF_FS_NAME * 4] = "";
 	bool ok = false;
 	int fails = e->fails;
 
@@ -185,8 +180,16 @@ static int scn_ntfsfacts(Ev *e)
 		free(g);
 		return 0;
 	}
-	if (!gate_open(g, e, "ntfsfacts") || !ntfs_make_files(g) ||
-	        !gate_write(g->cfg, DIRSIZE_CONFIG) || !gate_launch(g)) {
+	if (!gate_open(g, e, "ntfsfacts")) {
+		goto done;
+	}
+	ok = ntfs_probe_volume(g, expected_fs);
+	ev_check(e, "ntfsfacts_fixture_volume", 0,
+	        "known filesystem supporting named streams and hard links",
+	        ok ? "supported" : "unavailable", ok);
+	if (!ok || !ntfs_make_files(g) || !gate_write(g->cfg, DIRSIZE_CONFIG) ||
+	        !gate_launch(g)) {
+		ok = false;
 		goto done;
 	}
 	ok = dirsize_row(g, "a.txt", NULL, 8000);
@@ -204,18 +207,17 @@ static int scn_ntfsfacts(Ev *e)
 	if (started_from_listing) {
 		pty_send(&g->pr.p, "i", 1);
 		ok = product_wait_screen(&g->pr.p, g->pr.screen,
-		        sizeof g->pr.screen, ntfs_screen_complete, NULL,
+		        sizeof g->pr.screen, ntfs_screen_complete, expected_fs,
 		        bytes_before + 1, &last_bytes, e2e_wait_ms(8000));
 	}
-	NtfsScreen shown = ntfs_screen(g->pr.screen);
+	NtfsScreen shown = ntfs_screen(g->pr.screen, expected_fs);
 	printf("NTFS screen from_listing=%d fresh=%d accepted=%d info=%d "
 	       "name=%d target=%d streams=%d stream=%d names=%d links=%d "
-	       "volume=%d ntfs=%d volume_unknown=%d facts=%d\n",
+	       "volume=%d fs_match=%d volume_unknown=%d facts=%d\n",
 	        started_from_listing, last_bytes > bytes_before, ok, shown.info,
 	        shown.name, shown.target, shown.streams, shown.stream,
-	        shown.names, shown.links, shown.volume, shown.ntfs,
+	        shown.names, shown.links, shown.volume, shown.fs_match,
 	        shown.volume_unknown, shown.facts);
-	ntfs_probe_volume(g);
 	product_snapshot(&g->pr, "ntfsfacts_window");
 	ev_check(e, "ntfsfacts_new_complete_frame", 0,
 	        "fresh INFO frame for a.txt with all fields",
@@ -225,8 +227,9 @@ static int scn_ntfsfacts(Ev *e)
 	ev_check(e, "ntfsfacts_second_name_counted", 0,
 	        "2 (this one and 1 other hard links)",
 	        shown.links ? "observed" : "missing", shown.links);
-	ev_check(e, "ntfsfacts_volume_is_named", 0, "NTFS in the Volume line",
-	        shown.ntfs ? "observed" : "missing", shown.ntfs);
+	ev_check(e, "ntfsfacts_volume_is_named", 0,
+	        "filesystem reported by Windows in the Volume line",
+	        shown.fs_match ? "observed" : "missing", shown.fs_match);
 	if (!ok) {
 		goto done;
 	}

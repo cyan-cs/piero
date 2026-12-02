@@ -261,22 +261,22 @@ class ResultTests(unittest.TestCase):
 
     def test_ntfs_failure_exports_only_field_statuses_and_win32_results(self):
         screen = ('NTFS screen from_listing=1 fresh=1 accepted=0 info=1 name=1 '
-                  'target=1 streams=1 stream=1 names=1 links=1 volume=1 ntfs=0 '
+                  'target=1 streams=1 stream=1 names=1 links=1 volume=1 fs_match=0 '
                   'volume_unknown=1 facts=0')
-        probe = 'NTFS volume probe=volume_failed win32=5 root=skipped root_win32=0'
+        probe = 'NTFS volume probe=refs win32=0 root=ok root_win32=0'
         result = self.report('<testsuite><testcase name="ntfsfacts_e2e"><failure/>'
                              '<system-out>' + '\n'.join([
                                  screen, probe, 'PRIVATE_PATH',
                                  screen + ' PRIVATE_PATH',
-                                 probe.replace('volume_failed', 'PRIVATE_PATH'),
+                                 probe.replace('refs', 'PRIVATE_PATH'),
                                  'FAIL check=ntfsfacts_volume_is_named rep=0',
                              ]) + '</system-out></testcase></testsuite>')
         diagnostics = result['tests'][0]['diagnostics']
         self.assertEqual(len(diagnostics), 3)
         self.assertEqual(diagnostics[0]['volume_unknown'], 1)
         self.assertEqual(diagnostics[0]['stream'], 1)
-        self.assertEqual(diagnostics[1], dict(kind='ntfs_volume', probe='volume_failed',
-                                             win32=5, root='skipped', root_win32=0))
+        self.assertEqual(diagnostics[1], dict(kind='ntfs_volume', probe='refs',
+                                             win32=0, root='ok', root_win32=0))
         self.assertEqual(diagnostics[2]['check'], 'ntfsfacts_volume_is_named')
         self.assertNotIn('PRIVATE_PATH', json.dumps(result))
 

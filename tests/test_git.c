@@ -1007,14 +1007,15 @@ static int helper_main(int argc, wchar_t **argv)
 	if (!wcscmp(mode, L"--exit")) {
 		return _wtoi(argv[2]);
 	}
-	if (!wcscmp(mode,
-	            L"--sleep")) { /* writes its pid to a file, then sleeps */
-		FILE *f = NULL;
-
-		_wfopen_s(&f, argv[2], L"w");
-		if (f) {
-			fprintf(f, "%lu", GetCurrentProcessId());
-			fclose(f);
+	if (!wcscmp(mode, L"--sleep")) {
+		HANDLE ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, argv[2]);
+		if (!ready) {
+			return 2;
+		}
+		BOOL notified = L'1' != argv[3][0] || SetEvent(ready);
+		CloseHandle(ready);
+		if (!notified) {
+			return 2;
 		}
 		Sleep(60000);
 		return 0;
@@ -1266,38 +1267,6 @@ static void heavy_output_on_both_pipes_does_not_stop_the_child(void)
 	wf_gitproc_result_free(&r);
 }
 
-static bool process_gone(DWORD pid)
-{
-	HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
-	bool gone;
-
-	if (!h) {
-		return true;
-	}
-	gone = WAIT_OBJECT_0 == WaitForSingleObject(h, 3000);
-	CloseHandle(h);
-	return gone;
-}
-
-static DWORD pid_from(const wchar_t *file)
-{
-	FILE *f = NULL;
-	unsigned long pid = 0;
-
-	for (int i = 0; i < 100 && !pid; i++) {
-		if (0 == _wfopen_s(&f, file, L"r") && f) {
-			if (1 != fscanf_s(f, "%lu", &pid)) {
-				pid = 0;
-			}
-			fclose(f);
-		}
-		if (!pid) {
-			Sleep(20);
-		}
-	}
-	return (DWORD)pid;
-}
-
 static bool cancel_after(void *ctx)
 {
 	ULONGLONG *at = ctx;
@@ -1345,36 +1314,165 @@ static void a_child_that_never_stops_writing_is_still_ended_on_time(void)
 	wf_gitproc_result_free(&r);
 }
 
+typedef struct
+{
+	HANDLE ready;
+	bool cancel, await_start;
+} SlowChild;
+typedef struct
+{
+	DWORD assigned, count;
+	ULONG_PTR pids[4];
+} SlowJobProcesses;
+static_assert(offsetof(SlowJobProcesses, pids) ==
+                offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList),
+        "Win32 job process list layout");
+static bool slow_child_cancel(void *ctx)
+{
+	SlowChild *child = ctx;
+	if (child->await_start) {
+		/* Sample readiness before the runner next looks at its real clock. */
+		child->await_start = false;
+		CHECK(WAIT_OBJECT_0 ==
+		        WaitForSingleObject(child->ready, 15000));
+	}
+	return child->cancel;
+}
+static int observe_slow_child(
+        const wchar_t *job_name, bool cancel, bool after_start)
+{
+	wchar_t event_name[96];
+	swprintf(event_name, ARRAYSIZE(event_name),
+	        L"Local\\piero-git-ready-%lu-%llu", GetCurrentProcessId(),
+	        (unsigned long long)GetTickCount64());
+	SlowChild child = {CreateEventW(NULL, TRUE, FALSE, event_name), cancel,
+	        after_start};
+	if (!child.ready) {
+		return 2;
+	}
+	if (ERROR_ALREADY_EXISTS == GetLastError()) {
+		CloseHandle(child.ready);
+		return 2;
+	}
+	const wchar_t *args[] = {
+	        L"--sleep", event_name, after_start ? L"1" : L"0", NULL};
+	HANDLE job = OpenJobObjectW(JOB_OBJECT_QUERY, FALSE, job_name);
+	JOBOBJECT_BASIC_ACCOUNTING_INFORMATION before = {0}, after = {0};
+	SlowJobProcesses initial = {0}, live = {0};
+	BOOL counted = job &&
+	        QueryInformationJobObject(job,
+	                JobObjectBasicAccountingInformation, &before,
+	                sizeof before, NULL);
+	BOOL listed = job &&
+	        QueryInformationJobObject(job, JobObjectBasicProcessIdList,
+	                &initial, sizeof initial, NULL);
+	WfGitRunResult r;
+	ULONGLONG t0 = GetTickCount64();
+	WfStatus status = run_self(args, NULL, cancel ? 30000 : 400, 100,
+	        slow_child_cancel, &child, NULL, &r);
+	DWORD readiness = WaitForSingleObject(child.ready, 0);
+	counted = counted &&
+	        QueryInformationJobObject(job,
+	                JobObjectBasicAccountingInformation, &after,
+	                sizeof after, NULL);
+	listed = listed &&
+	        QueryInformationJobObject(job, JobObjectBasicProcessIdList,
+	                &live, sizeof live, NULL);
+	DWORD list_error = listed ? 0 : GetLastError();
+	if (job) {
+		CloseHandle(job);
+	}
+	ULONGLONG elapsed = GetTickCount64() - t0;
+	printf("git slow child cancel=%d after_start=%d ready=%lu "
+	       "status=%d ms=%llu total_before=%lu total_after=%lu "
+	       "live_before=%lu live_after=%lu "
+	       "list_win32=%lu\n",
+	        cancel, after_start, readiness, (int)status,
+	        (unsigned long long)elapsed, before.TotalProcesses,
+	        after.TotalProcesses, initial.count, live.count, list_error);
+	CHECK((cancel ? WF_E_CANCELLED : WF_E_TIMEOUT) == status);
+	CHECK(cancel || elapsed >= 400);
+	CHECK(readiness == (after_start ? WAIT_OBJECT_0 : WAIT_TIMEOUT));
+	if (!after_start) {
+		CHECK(elapsed < 5000);
+	}
+	/* Nested job accounting can count the same process more than once. */
+	CHECK(counted && after.TotalProcesses > before.TotalProcesses);
+	CHECK(listed && initial.count > 0 && live.count == initial.count &&
+	        live.count <= ARRAYSIZE(live.pids) &&
+	        !memcmp(initial.pids, live.pids,
+	                live.count * sizeof live.pids[0]));
+	wf_gitproc_result_free(&r);
+	CloseHandle(child.ready);
+	return TEST_RESULT();
+}
 static void a_slow_child_is_ended_by_the_time_limit_and_by_cancel(void)
 {
-	wchar_t pidfile[MAX_PATH];
-	const wchar_t *args[] = {L"--sleep", pidfile, NULL};
-	WfGitRunResult r;
-	ULONGLONG t0, at;
-	DWORD pid;
-
-	GetTempPathW(MAX_PATH, pidfile);
-	wcscat_s(pidfile, MAX_PATH, L"piero-git-test-pid.txt");
-	DeleteFileW(pidfile);
-	t0 = GetTickCount64();
-	CHECK(WF_E_TIMEOUT ==
-	        run_self(args, NULL, 400, 100, NULL, NULL, NULL, &r));
-	CHECK(GetTickCount64() - t0 < 5000);
-	pid = pid_from(pidfile);
-	CHECK(pid && process_gone(pid)); /* nothing stays behind */
-	wf_gitproc_result_free(&r);
-	DeleteFileW(pidfile);
-	at = GetTickCount64() + 300;
-	t0 = GetTickCount64();
-	CHECK(WF_E_CANCELLED ==
-	        run_self(args, NULL, 30000, 100, cancel_after, &at, NULL, &r));
-	CHECK(GetTickCount64() - t0 < 5000);
-	pid = pid_from(pidfile);
-	CHECK(pid && process_gone(pid));
-	wf_gitproc_result_free(&r);
-	DeleteFileW(pidfile);
+	for (int mode = 0; mode < 4; mode++) {
+		wchar_t job_name[96], command[MAX_PATH + 128];
+		swprintf(job_name, ARRAYSIZE(job_name),
+		        L"Local\\piero-git-observer-%lu-%llu-%d",
+		        GetCurrentProcessId(),
+		        (unsigned long long)GetTickCount64(), mode);
+		HANDLE job = CreateJobObjectW(NULL, job_name);
+		DWORD setup_error = job
+		        ? (GetLastError() == ERROR_ALREADY_EXISTS
+		                          ? ERROR_ALREADY_EXISTS
+		                          : 0)
+		        : GetLastError();
+		JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {0};
+		limit.BasicLimitInformation.LimitFlags =
+		        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+		STARTUPINFOW startup = {.cb = sizeof startup,
+		        .dwFlags = STARTF_USESTDHANDLES,
+		        .hStdInput = GetStdHandle(STD_INPUT_HANDLE),
+		        .hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE),
+		        .hStdError = GetStdHandle(STD_ERROR_HANDLE)};
+		PROCESS_INFORMATION process = {0};
+		swprintf(command, ARRAYSIZE(command),
+		        L"\"%ls\" --observe-slow %d %ls", self_exe, mode,
+		        job_name);
+		bool launched = !setup_error &&
+		        SetInformationJobObject(job,
+		                JobObjectExtendedLimitInformation, &limit,
+		                sizeof limit) &&
+		        CreateProcessW(self_exe, command, NULL, NULL, TRUE,
+		                CREATE_SUSPENDED, NULL, NULL, &startup,
+		                &process);
+		if (!launched && !setup_error) {
+			setup_error = GetLastError();
+		}
+		DWORD code = 2;
+		DWORD wait = WAIT_FAILED;
+		if (launched) {
+			if (AssignProcessToJobObject(job, process.hProcess) &&
+			        ResumeThread(process.hThread) != (DWORD)-1) {
+				wait = WaitForSingleObject(
+				        process.hProcess, 20000);
+			} else {
+				setup_error = GetLastError();
+			}
+			if (wait == WAIT_OBJECT_0) {
+				(void)GetExitCodeProcess(
+				        process.hProcess, &code);
+			} else {
+				TerminateProcess(process.hProcess, 2);
+				WaitForSingleObject(process.hProcess, 2000);
+			}
+			CloseHandle(process.hThread);
+			CloseHandle(process.hProcess);
+		}
+		if (job) {
+			CloseHandle(job);
+		}
+		if (code != 0) {
+			printf("git observer mode=%d launched=%d win32=%lu "
+			       "wait=%lu exit=%lu\n",
+			        mode, launched, setup_error, wait, code);
+		}
+		CHECK(launched && code == 0);
+	}
 }
-
 static void a_program_that_is_not_there_is_not_found(void)
 {
 	WfGitRunResult r;
@@ -1409,6 +1507,11 @@ static void many_runs_leave_no_handle_behind(void)
 int wmain(int argc, wchar_t **argv)
 {
 	GetModuleFileNameW(NULL, self_exe, MAX_PATH);
+	if (argc == 4 && !wcscmp(argv[1], L"--observe-slow")) {
+		int mode = _wtoi(argv[2]);
+		return observe_slow_child(
+		        argv[3], (mode & 2) != 0, (mode & 1) != 0);
+	}
 	if (argc > 1 && L'-' == argv[1][0] && L'-' == argv[1][1]) {
 		return helper_main(argc, argv);
 	}

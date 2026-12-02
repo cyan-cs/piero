@@ -28,6 +28,7 @@ CONPTY_CHECKS = frozenset({
     'ntfsfacts_second_name_counted',
     'ntfsfacts_stream_name_and_size',
     'ntfsfacts_volume_is_named',
+    'ntfsfacts_fixture_volume',
     'search_cancel_changes_nothing',
     'search_copy_of_several_folders_is_refused',
     'search_delete_asks_once_for_every_folder',
@@ -42,13 +43,13 @@ CONPTY_CHECKS = frozenset({
 })
 
 NTFS_SCREEN_FIELDS = ('from_listing', 'fresh', 'accepted', 'info', 'name', 'target',
-                      'streams', 'stream', 'names', 'links', 'volume', 'ntfs',
+                      'streams', 'stream', 'names', 'links', 'volume', 'fs_match',
                       'volume_unknown', 'facts')
 NTFS_SCREEN = re.compile('NTFS screen ' + ' '.join(
     field + '=([01])' for field in NTFS_SCREEN_FIELDS))
 NTFS_VOLUME = re.compile(
-    r'NTFS volume probe=(ntfs|other|fixture_path_failed|open_failed|volume_failed) '
-    r'win32=([0-9]{1,10}) root=(ok|failed|skipped) root_win32=([0-9]{1,10})')
+    r'NTFS volume probe=(ntfs|refs|exfat|fat32|other|root_failed|volume_failed) '
+    r'win32=([0-9]{1,10}) root=(ok|failed) root_win32=([0-9]{1,10})')
 
 
 def conpty_diagnostics(case):

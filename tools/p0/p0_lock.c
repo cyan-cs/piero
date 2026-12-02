@@ -135,6 +135,117 @@ static bool lk_file_is(const wchar_t *path, const char *sha)
 	return p0_sha256_file(path, now) && !strcmp(now, sha);
 }
 
+typedef struct
+{
+	int selected, target;
+} LkSelection;
+static LkSelection lk_selection(const char *screen, const char *pidtext)
+{
+	int index = 0;
+	LkSelection selection = {-1, -1};
+	size_t n = strlen(pidtext);
+	for (const char *row = screen; *row;) {
+		const char *end = strchr(row, '\n');
+		end = end ? end : row + strlen(row);
+		const char *digits = end;
+		while (digits > row && digits[-1] >= '0' && digits[-1] <= '9') {
+			digits--;
+		}
+		if (digits < end && digits - row >= 5 &&
+		        !memcmp(digits - 5, " PID ", 5)) {
+			if (row[strspn(row, " ")] == '>') {
+				selection.selected = index;
+			}
+			if ((size_t)(end - row) >= n &&
+			        !memcmp(end - n, pidtext, n)) {
+				selection.target = index;
+			}
+			index++;
+		}
+		row = *end ? end + 1 : end;
+	}
+	return selection;
+}
+static bool lk_close_ready(const char *screen, const void *pidtext)
+{
+	LkSelection selection = lk_selection(screen, pidtext);
+	return strstr(screen, "File in use") && selection.target >= 0 &&
+	        selection.target == selection.selected &&
+	        strstr(screen, "Request close: can be tried") &&
+	        !strstr(screen, "Still working on the last request.");
+}
+static bool lk_close_armed(const char *screen, const void *pidtext)
+{
+	const char *title = strstr(screen, "Ask this program to close?");
+	const char *pid = title ? strstr(title, pidtext) : NULL;
+	const char *note = title
+	        ? strstr(title, "It may ask about unsaved data, or refuse.")
+	        : NULL;
+	return pid && note && pid < note &&
+	        !strchr("0123456789", pid[strlen(pidtext)]) &&
+	        strstr(note, "[Y] Ask it to close");
+}
+static bool lk_rename_listing(const char *screen, const void *context)
+{
+	(void)context;
+	return strstr(screen, "Current") && strstr(screen, "held.txt") &&
+	        !strstr(screen, "Ask this program to close?") &&
+	        !strstr(screen, "[Y] Ask it to close") &&
+	        !strstr(screen, "[T] Retry");
+}
+static bool lk_rename_question(
+        Gate *g, const LkHelper *h, const char *pidtext, const char *check)
+{
+	Product *pr = &g->pr;
+	size_t before = pty_snapshot(&pr->p, pr->screen, sizeof pr->screen);
+	LkSelection selection = lk_selection(pr->screen, pidtext);
+	int offset = selection.selected >= 0 && selection.target >= 0
+	        ? selection.target - selection.selected
+	        : 0;
+	const char *key = offset > 0 ? "\x1b[B" : "\x1b[A";
+	for (int i = 0; i < abs(offset); i++) {
+		pty_send(&pr->p, key, 3);
+	}
+	bool ready = product_wait_screen(&pr->p, pr->screen, sizeof pr->screen,
+	        lk_close_ready, pidtext, offset ? before + 1 : 0, NULL,
+	        e2e_wait_ms(5000));
+	selection = lk_selection(pr->screen, pidtext);
+	bool alive = lk_alive(h);
+	ev_check(pr->e, "lock_rename_close_target_ready", 0,
+	        "owned helper selected and close available",
+	        ready ? "ready"
+	                : selection.target < 0 ? "owned PID missing"
+	                : selection.target != selection.selected
+	                ? "owned PID not selected"
+	                : strstr(pr->screen, "Request close: not possible")
+	                ? "close refused"
+	                : "close not ready",
+	        ready);
+	ev_check(pr->e, "lock_rename_helper_alive_before_question", 0,
+	        "helper still running", alive ? "running" : "ENDED", alive);
+	if (!ready || !alive) {
+		return false;
+	}
+	before = pty_snapshot(&pr->p, pr->screen, sizeof pr->screen);
+	pty_send(&pr->p, "c", 1);
+	bool armed = product_wait_screen(&pr->p, pr->screen, sizeof pr->screen,
+	        lk_close_armed, pidtext, before + 1, NULL, e2e_wait_ms(5000));
+	alive = lk_alive(h);
+	ev_check(pr->e, "lock_rename_helper_alive_during_question", 0,
+	        "helper still running", alive ? "running" : "ENDED", alive);
+	ev_check(pr->e, check, 0, "Ask this program to close",
+	        armed ? "armed for owned PID"
+	                : strstr(pr->screen, "Ask this program to close?")
+	                ? "confirmation without owned PID or not armed"
+	                : strstr(pr->screen,
+	                          "Still working on the last request.")
+	                ? "busy"
+	                : strstr(pr->screen, "Request close: not possible")
+	                ? "close refused"
+	                : "MISSING",
+	        armed);
+	return armed && alive;
+}
 static bool lock_rename_case(Ev *e)
 {
 	Gate *g = calloc(1, sizeof *g);
@@ -200,30 +311,47 @@ static bool lock_rename_case(Ev *e)
 		goto done;
 	}
 	/* Esc of the question: nothing is asked of the helper */
-	pty_send(&pr->p, "c", 1);
-	ok = lk_wait(g, "Ask this program to close", "close_question", 5000);
-	lk_after_guard();
+	if (!lk_rename_question(g, &h, pidtext, "lock_rename_close_question")) {
+		ok = false;
+		goto done;
+	}
+	size_t before_cancel =
+	        pty_snapshot(&pr->p, pr->screen, sizeof pr->screen);
 	pty_send(&pr->p, "\x1b", 1);
-	Sleep(800);
-	ok = ok && lk_alive(&h);
+	bool cancelled = product_wait_screen(&pr->p, pr->screen,
+	        sizeof pr->screen, lk_rename_listing, NULL, before_cancel + 1,
+	        NULL, e2e_wait_ms(5000));
+	ev_check(e, "lock_rename_cancel_returns_to_listing", 0,
+	        "held.txt listed without the question",
+	        cancelled ? "listed" : "MISSING", cancelled);
+	DWORD process_wait = WaitForSingleObject(h.proc, 800);
+	bool alive = WAIT_TIMEOUT == process_wait;
 	ev_check(e, "lock_rename_cancelled_question_asks_nothing", 0,
-	        "helper still running", ok ? "running" : "ENDED", ok);
+	        "helper still running",
+	        alive ? "running"
+	                : WAIT_OBJECT_0 == process_wait ? "ENDED"
+	                                                : "wait failed",
+	        alive);
+	ok = cancelled && alive;
 	if (!ok) {
 		goto done;
 	}
 	/* the real request: the helper closes, the lock goes, the screen says so */
 	pty_send(&pr->p, "L", 1);
 	ok = lk_wait(g, pidtext, "window_again", 15000);
-	pty_send(&pr->p, "c", 1);
-	ok = ok &&
-	        lk_wait(g, "Ask this program to close", "close_question_again",
-	                5000);
-	lk_after_guard();
+	if (!ok ||
+	        !lk_rename_question(
+	                g, &h, pidtext, "lock_rename_close_question_again")) {
+		ok = false;
+		goto done;
+	}
 	pty_send(&pr->p, "y", 1);
-	ok = ok && lk_wait(g, "has closed", "close_is_verified", 15000);
-	ok = ok && WAIT_OBJECT_0 == WaitForSingleObject(h.proc, e2e_wait_ms(0));
+	ok = lk_wait(g, "has closed", "close_is_verified", 15000);
+	bool exited =
+	        WAIT_OBJECT_0 == WaitForSingleObject(h.proc, e2e_wait_ms(0));
 	ev_check(e, "lock_rename_helper_really_exited", 0, "process gone",
-	        ok ? "gone" : "STILL RUNNING", ok);
+	        exited ? "gone" : "STILL RUNNING", exited);
+	ok = ok && exited;
 	ok = ok &&
 	        lk_wait(g, "No program was found", "lock_is_gone_on_look_again",
 	                15000);
