@@ -47,16 +47,6 @@ weaken checks to improve timing or test counts. Preserve originals on uncertaint
 Use disposable fixtures with ownership proof. Power-loss tests require an
 owned disposable VM/disk; host drives and real user data are forbidden.
 
-## Screenshots
-
-### Files supplied by the owner
-
-The README currently has no screenshot.
-Use `assets/screenshots/` for `main.png`, `image-preview.png`, `pdf-preview.png`,
-`editor.png`, `settings.png`.
-Main screen: 16:9, about 1920×1080 or 1600×900. Detail views may use suitable
-dimensions. Check both GitHub light and dark themes.
-
 ### Add and review
 
 Capture the real application using disposable fixtures and no personal account,
