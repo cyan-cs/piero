@@ -1,0 +1,21 @@
+{
+  "version": "1.1.0",
+  "description": "A fast, powerful Windows-native terminal file manager written in C17.",
+  "homepage": "https://github.com/cyan-cs/piero",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/cyan-cs/piero/releases/download/v1.1.0/piero-windows-x64.zip",
+      "hash": "6ae276b8cac04597ce7feb7a26124b75d8be6990ee3204866b61416e5ca421ee"
+    }
+  },
+  "bin": "piero.exe",
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/cyan-cs/piero/releases/download/v$version/piero-windows-x64.zip"
+      }
+    }
+  }
+}
