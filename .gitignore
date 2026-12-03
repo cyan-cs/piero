@@ -17,6 +17,7 @@ Desktop.ini
 .aws/
 /.mcp.json
 /CMakeUserPresets.json
+.serena
 
 # Local CMake/Ninja builds and isolated storage fixtures (never swept).
 /out/
