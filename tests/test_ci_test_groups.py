@@ -182,13 +182,19 @@ class TestReruns(unittest.TestCase):
     def test_first_attempt(self):
         self.assert_selected(1, dict.fromkeys(groups.WINDOWS_JOBS, 1))
 
+    def test_first_attempt_with_update_validation(self):
+        jobs = self.jobs[f'{self.run_endpoint}/attempts/1/jobs']
+        jobs.append(dict(jobs[1], name='update_required / Update / clang'))
+        self.assert_selected(1, dict.fromkeys(groups.WINDOWS_JOBS, 1))
+
     def test_full_rerun(self):
         self.jobs[f'{self.run_endpoint}/attempts/1/jobs'][1]['conclusion'] = 'failure'
         self.add_attempt(2, groups.WINDOWS_JOBS)
         self.assert_selected(2, dict.fromkeys(groups.WINDOWS_JOBS, 2))
 
     def test_partial_and_aggregate_only_reruns(self):
-        self.add_attempt(2, [self.rerun_job])
+        jobs = self.add_attempt(2, [self.rerun_job])
+        jobs.append(dict(jobs[1], name='update_required / Update / clang'))
         expected = dict.fromkeys(groups.WINDOWS_JOBS, 1)
         expected[self.rerun_job] = 2
         self.assert_selected(2, expected)
@@ -263,9 +269,13 @@ class TestReruns(unittest.TestCase):
         job = jobs.pop()
         with self.assertRaisesRegex(ValueError, f'Missing Windows jobs.*{job["name"]}'):
             self.select(1)
-        jobs.append(dict(job, name='unknown / core'))
-        with self.assertRaisesRegex(ValueError, 'unexpected Windows job unknown / core'):
-            self.select(1)
+        for name in ('unknown / core', 'msvc-Release / typo',
+                     'update_required_extra / Update / clang'):
+            with self.subTest(name=name):
+                jobs.append(dict(job, name=name))
+                with self.assertRaisesRegex(ValueError, f'unexpected Windows job {name}'):
+                    self.select(1)
+                jobs.pop()
 
     def test_missing_directory_or_corrupt_latest_report_fails_aggregation(self):
         self.add_attempt(2, [self.rerun_job])

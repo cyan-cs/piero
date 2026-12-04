@@ -124,6 +124,9 @@ def select_artifacts(repository, run_id, current_attempt, head_shas):
         seen = set()
         for job in github_items(f'{run}/attempts/{attempt}/jobs', 'jobs'):
             name = job['name']
+            # The reusable update validation workflow has its own required gate.
+            if name.startswith('update_required / '):
+                continue
             # Validation reserves "build / group" display names for the Windows matrix.
             if ' / ' not in name:
                 continue
