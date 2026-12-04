@@ -167,8 +167,14 @@ The mutation test runs the same capacity and cleanup checks on smaller inputs.
 Use `cmake/ci_test_groups.cmake` to label new tests and keep dependency or
 fixture chains in a single group. An unclassified test fails hosted validation.
 Omit `-TestGroup` for the usual local full run. For a single group, pass
-`-TestGroup core` or another group name. Re-run all jobs to collect all
-artifacts for a new attempt.
+`-TestGroup core` or another group name.
+
+On a full, partial, or aggregate-only rerun, the required Windows gate uses
+GitHub's per-attempt job history to find the latest execution of each of the
+30 matrix jobs. It checks that each job completed successfully and reconciles
+the artifact from that execution in the same workflow run and commit. A
+missing, expired, or invalid artifact fails the gate even if an older artifact
+for that matrix job is still available.
 
 To measure the rollout, compare workflow elapsed time and the sum of
 Windows job execution times separately. Repeated builds and runner queue
